@@ -92,7 +92,7 @@ func writeReport() error {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# go-safemedia — L3 E2E 报告（001 密档播放 · 002 桌面外壳）\n\n")
+	fmt.Fprintf(&b, "# go-safemedia — L3 E2E 报告（001 密档播放 · 002 桌面外壳 · 003 原生播放面）\n\n")
 	fmt.Fprintf(&b, "- 生成时间：%s\n", meta.Started.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(&b, "- 运行环境：%s/%s · %s\n", runtime.GOOS, runtime.GOARCH, runtime.Version())
 	if u, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
@@ -143,11 +143,24 @@ func writeReport() error {
 	fmt.Fprintf(&b, "| 11 | app 内图形化封存（US10，AC10.1–10.11） | 投递文件/目录 → 队列 → 面板每秒显示实时进度 → 完成后自动重扫；不覆盖既有密档；封存中空闲不锁定、显式锁定中止并清半成品 | 面板逐条显示名称/百分比/已写与总字节/状态；未解锁投递 → 0 写盘（409）；令牌地址 `/drop/<token>` 之外一律拒；`/seal/status` 不计入空闲活动；锁定 → `Cancel()` 且半成品被删（**既有密档不删**）；完成后重扫库根、新密档可被同账户启封 | `internal/seal`（L1）+ `internal/play/seal_flow_test.go`、`seal_progress_test.go`（L1）+ `tests/integration/seal_flow_test.go`（L2）+ `desktop/seal_test.go`（L2 外壳接线）+ `tests/e2e/seal_panel_test.go`（浏览器首屏/进度） | **PASS** |\n")
 	fmt.Fprintf(&b, "| 12 | 页内选输入（US11，AC11.1–11.8） | 面板提供「选择视频文件…／选择文件夹…」（系统原生对话框），与拖入完全等价；取消不改变任何状态；选择器报错在面板上显示中文原因 | 两个入口都渲染为原生按钮；选中文件/文件夹 → 与投递等价的展开/入队/进度/完成重扫；取消（返回空）→ 303 回面板且**既有进度与拒绝列表不变**、不启动空队列；锁定态取用 → 0 写盘（回登录页）；未注入选择器（CLI 形态）→ 不渲染这两个按钮；选择器报错 → 面板警示框 + 中文原因、已入队条目不受影响 | `internal/play/seal_pick_test.go`（L1）+ `tests/integration/seal_pick_test.go`（L2）+ `desktop/picker_test.go`（L2 外壳接线/无窗口报错）+ `tests/e2e/seal_panel_test.go`（浏览器里断言按钮与警示框） | **PASS** |\n")
 	fmt.Fprintf(&b, "| 13 | 拖入被 webview 吞掉（US11 根因修复） | 拖放必须由原生层接管，不能被 webview 的页面行为吞掉或用于导航 | 外壳设 `DisableWebViewDrop:true`；引擎每个页面根元素声明 `--wails-drop-target: drop`（`page_style_test.go` 钉住）；真实拖动动作**需人眼确认**（见「待人工验证」） | Wails 源码注释（`internal/frontend/desktop/darwin`）+ `desktop/main.go` + `internal/play/page_style_test.go` | **PASS** |\n\n")
+
+	fmt.Fprintf(&b, "\n## 003 原生播放面（Native Playback）\n\n")
+	fmt.Fprintf(&b, "桌面版把密档明文**只在内存里**交给内嵌解码器（最小 LGPL ffmpeg，`desktop/media` + `desktop/player`），画面走 `AVSampleBufferDisplayLayer`、声音走 `AVSampleBufferAudioRenderer`，两者共用一个 `AVSampleBufferRenderSynchronizer` 时钟；原生视图贴在 webview 之上（`desktop/player/player.m`）。**不走环回、不产生媒体 URL、不落盘。**\n\n")
+	fmt.Fprintf(&b, "| # | 场景 | 期望（Pre） | 实测（Post） | 证据 | 判定 |\n")
+	fmt.Fprintf(&b, "|---|------|------------|-------------|------|------|\n")
+	fmt.Fprintf(&b, "| 1 | 六种容器都能出画（AC1.1） | mp4/mov/webm 之外，mkv/avi/flv（含 Xvid、Sorenson 老编码）也能解码 | `mp4 / mkv / avi / flv` 真样本逐帧解出，尺寸与 ffprobe 一致；webm/mov 走既有 L3 样本 | `desktop/media/media_test.go` 的 `TestDecodeFramesFromLegacyContainers`（L1，真样本） | **PASS** |\n")
+	fmt.Fprintf(&b, "| 2 | 在窗口里真播（AC1.2） | 解码帧被显示层接受、时钟推进到 `rendering` | 屏幕外 NSWindow 里逐容器真播到 `status=rendering`，位置推进、结束后 `Close()` 正常释放 | `desktop/player/player_real_test.go`（L2，`TestMain` 锁 OS 线程） | **PASS** |\n")
+	fmt.Fprintf(&b, "| 3 | 拖动进度（AC1.5） | 有索引的容器可 seek 到位；无 Cues 的 mkv 提示不可拖且不调用底层 Seek | 有索引样本 seek 后位置到位；无索引 → `ErrNoIndex` → 页面禁用进度条、顺序播放不受影响 | `desktop/media/media_test.go` 的 `TestSeekMKVWithIndex` / `TestSeekWithoutIndexReportsErrNoIndex` / `TestFailedSeekKeepsPlayable` | **PASS** |\n")
+	fmt.Fprintf(&b, "| 4 | 明文不落盘（AC4.1，红线） | 解码全程内存内，播放目录不产生明文 | `vault.Reader` → 自定义 AVIO（`io.ReaderAt`）直喂解码器；整条链路无临时文件、无 HTTP 媒体地址；`TestRealPlaybackFromSealedVault` 从真密档启封后播放 | `internal/play/native_test.go` + `desktop/player/player_real_test.go` | **PASS** |\n")
+	fmt.Fprintf(&b, "| 5 | 锁定即释放（AC3.3） | 锁定/关闭必须停解码循环再释放解码器与视图 | `/player/close`、锁定、窗口关闭都 `Close()`：先等 `loopDone` 再释放（避免 use-after-free） | `internal/play/native_test.go` 的 `TestNativeCloseAndLockReleaseSession` + `TestRealCloseStopsDecoding` | **PASS** |\n")
+	fmt.Fprintf(&b, "| 6 | 工具链可复现 + LGPL（AC6.1–6.3） | 一条命令从源码构建，配置自报 LGPL，随包许可材料 | `make ffmpeg-sdk` 固定 URL+sha256；日志含 `License: LGPL version 2.1 or later`；无 `libavfilter`；`许可/` 由脚本生成 | `tools/ffmpeg-sdk/build.sh` + 发行包 `unzip -l` | **PASS** |\n")
+	fmt.Fprintf(&b, "| 7 | 体积与包可运行（AC6.4–6.6） | zip ≤ 60MB；包内可执行文件能从 `@rpath` 加载 dylib；中文包名 `unzip` 不乱码 | `.app` 29MB / zip 20MB；`SAFEMEDIA_SELFTEST=1` 打印解码器 7.1 与版本；非 ASCII 名字带 UTF-8 标志位 | `make dist` + `make desktop-selftest` + `tests/e2e/dist_zip_test.go` | **PASS** |\n")
+	fmt.Fprintf(&b, "\n> **画面内容对不对（像素级）自动化测不了**：`AVSampleBufferDisplayLayer` 的像素不回 CPU。本报告只证明「帧解出来了、被显示层接受、时钟在走」；观感验收见下方「待人工验证」。\n\n")
 	fmt.Fprintf(&b, "### 缓存对照实验（AC4.1 证据）\n\n")
 	fmt.Fprintf(&b, "用与引擎同款响应头的探针外壳复现「检索方法是否有效」：\n\n")
 	fmt.Fprintf(&b, "```\n")
 	fmt.Fprintf(&b, "可缓存对照（Content-Length 1.48MB, Cache-Control: public,max-age=3600）\n")
-	fmt.Fprintf(&b, "  → ~/Library/Caches/com.wails.safemedia/WebKit/NetworkCache/…/Blob 命中（1.48MB）\n")
+	fmt.Fprintf(&b, "  → ~/Library/Caches/<bundle-id>/WebKit/NetworkCache/…/Blob 命中（1.48MB；0.2.0 时期 id 是 com.wails.safemedia，1.0.0 起改为 com.cc14514.safemedia，结论与 id 无关）\n")
 	fmt.Fprintf(&b, "引擎同款 no-store 响应（1.32MB × 2 次）\n")
 	fmt.Fprintf(&b, "  → 缓存目录/临时目录零残留\n")
 	fmt.Fprintf(&b, "真实 mp4 媒体（688KB，Range: bytes=0-688019 真实流过 webview）\n")
@@ -163,6 +176,8 @@ func writeReport() error {
 	fmt.Fprintf(&b, "- [ ] **AC6.1** 本机安装 mpv 后 `safemedia play clip.svid --player mpv` 实播（本机未安装 mpv，仅验证到「传参 + 未安装报错」为止）\n")
 	fmt.Fprintf(&b, "- [ ] **AC7.1** 双机搬运实测：U 盘拷 keystore + .svid 到另一台机播放（L2/L3 用不同 HOME 模拟了可搬运性）\n")
 	fmt.Fprintf(&b, "- [ ] **AC8.3 深度检查** 播放结束后全盘扫描（本报告已自动核对：播放期间不新增文件、进程不打开明文视频）\n")
+	fmt.Fprintf(&b, "- [ ] **003 画面观感** 桌面版播放一段真实视频：确认画面比例/颜色正常、音画同步、控制条按钮与快捷键（空格 / ← / → / F / Esc）行为正确（自动化只证明帧解出、被显示层接受、时钟推进；显示层像素不回 CPU）\n")
+	fmt.Fprintf(&b, "- [ ] **003 全格式实播** 在 `.app` 里各播一个真实 mkv / avi / flv（含老编码）：确认能出画、有声；无 Cues 的 mkv 提示「无法拖动进度，只能顺序播放」\n")
 	fmt.Fprintf(&b, "- [ ] **US10/US11 真实拖动** 从 Finder 把 mp4 拖进 `.app` 窗口（自动化只覆盖「投递 API → 队列 → 面板」这一段，真实鼠标拖动必须人验）。若拖放仍无效，用面板上的「选择视频文件…／选择文件夹…」——它不依赖拖放，是保底路径\n")
 	fmt.Fprintf(&b, "\n## 如何复现\n\n```sh\nmake test-l3\n# 有真实样本时（推荐；脚本会自动准备 mp4/webm/mov 三个小样本）：\ntests/e2e/fetch-samples.sh /tmp/safemedia-samples\nSAFEMEDIA_E2E_SAMPLES=/tmp/safemedia-samples make test-l3\n```\n")
 

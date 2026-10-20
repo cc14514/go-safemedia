@@ -332,7 +332,7 @@ func TestE2E_PerfThroughput(t *testing.T) {
 
 // TestE2E_RegressionL1L2 记录同一源码上的 L1+L2 回归结果，作为交付证据的一部分。
 func TestE2E_RegressionL1L2(t *testing.T) {
-	cmd := exec.Command("go", "test", "-count=1", "./internal/...", "./cmd/...", "./tests/integration/...")
+	cmd := exec.Command("go", "test", "-count=1", "./internal/...", "./cmd/...", "./tests/integration/...", "./desktop/...")
 	cmd.Dir = filepath.Join("..", "..")
 	out, err := cmd.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -351,9 +351,9 @@ func TestE2E_RegressionL1L2(t *testing.T) {
 	}
 	regressionSection = summary
 	record("L1+L2 回归（unit + integration）",
-		"同一源码上 go test ./internal/... ./tests/integration/ 全绿",
+		"同一源码上 go test ./internal/... ./tests/integration/... ./desktop/... 全绿（含原生播放面在屏幕外窗口里真播 mkv/avi/flv）",
 		fmt.Sprintf("包级结果 %d ok / %d fail；命令 err=%v", ok, failed, err != nil),
-		"go test -count=1 ./internal/... ./cmd/... ./tests/integration/...", err == nil && failed == 0)
+		"go test -count=1 ./internal/... ./cmd/... ./tests/integration/... ./desktop/...", err == nil && failed == 0)
 	if err != nil {
 		t.Fatalf("L1+L2 回归失败: %v\n%s", err, out)
 	}

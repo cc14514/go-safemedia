@@ -36,7 +36,7 @@
 
 ### 测试（先写）
 - [x] T2.1 `tests/integration/play_cli_test.go`：CLI `play` **端到端输出与退出码不变**，且**不出现登录页**（AC6.2）。CLI 的既有单档/目录/锁定用例全部原样通过。
-- [x] T2.2 `internal/version`：版本号从 CLI 包抽到独立包（CLI 与外壳共用一份），默认 `0.2.0-dev`；`go build -ldflags -X` 注入验证通过（`safemedia version` 显示注入值）。
+- [x] T2.2 `internal/version`：版本号从 CLI 包抽到独立包（CLI 与外壳共用一份），默认 `dev`；`go build -ldflags -X` 注入验证通过（`safemedia version` 显示注入值）。
 - [x] T2.3 CLI 锁定行为不变：CLI 不传 `SoftLock` → 锁定时**关停服务**（既有 L1/L2 用例锁定这一点）。
 
 ### 实现

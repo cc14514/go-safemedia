@@ -23,12 +23,13 @@ go test ./internal/vault -run TestSealOpen   # 跑单个包 / 单个测试
 go test -race ./internal/play/...            # 门控/锁定改动后必跑（清密钥与解密读的竞争）
 
 # 桌面外壳与分发（首版仅 macOS/arm64）
-make desktop                       # wails build -s -> desktop/build/bin/safemedia.app（需 wails CLI + Xcode CLT）
+make ffmpeg-sdk                    # 从源码构建最小 LGPL ffmpeg -> .sdk/ffmpeg（首次 3–5 分钟；.complete 存在即跳过）
+make desktop                       # 先 ffmpeg-sdk，再 wails build -s，再打图标/装 dylib/重签 -> desktop/build/bin/safemedia.app
                                    # 末步自动跑 desktop-icon：sips+iconutil 重做 .icns 并重新自签
 make desktop-icon-svg              # 只在改图标时用：由 build/appicon.svg 渲染 1024 的 appicon.png（无头 Chrome）
 make desktop-test                  # 只跑外壳相关单测，不需要 wails CLI
-make dist VERSION=0.2.0            # -> dist/safemedia_<ver>_darwin-arm64.zip（.app + CLI + 说明.txt）
-make release VERSION=0.2.0         # gh release create/upload（需 gh 已登录）
+make dist VERSION=1.0.0            # -> dist/safemedia_<ver>_darwin-arm64.zip（.app + CLI + 说明.txt）
+make release VERSION=1.0.0         # gh release create/upload（需 gh 已登录）
 
 # L3 真实样本（fetch-samples.sh 需联网下载 4 个样本）
 tests/e2e/fetch-samples.sh /tmp/safemedia-samples
@@ -42,12 +43,16 @@ SAFEMEDIA_E2E_NO_BROWSER=1 make test-l3      # 无 Chrome 时跳过真实解码�
 cmd/safemedia/       入口（只调 cli.Execute()）
 internal/account/    BIP-39/44 派生、keystore v3、口令强度
 internal/vault/      format.go 头部布局 / wrap.go 文件密钥封装 / vault.go Seal+Open+ReadAt / whitelist.go 容器嗅探
-internal/play/       core.go 单文件与目录共用的生命周期 / play.go 单文件 / library.go 目录模式 / accounts.go 账户列表 / accounts_admin.go 账户管理页 / seal.go 封存队列与面板 / page.go 模板
+internal/play/       core.go 单文件与目录共用的生命周期 / play.go 单文件 / library.go 目录模式 / accounts.go 账户列表 / accounts_admin.go 账户管理页 / seal.go 封存队列与面板 / native.go 原生播放面接口与 /player/* API / page.go 模板
 internal/seal/       collect.go 输入展开（CLI 与页面共用）/ queue.go 顺序封存队列（进度、取消、不覆盖）
 internal/cli/        cobra 命令（中文输出）、prompt.go 交互、exit.go 退出码
 internal/version/    构建时注入的版本号（CLI 与外壳共用，见 Makefile 的 LDFLAGS）
 internal/desktopcfg/ 外壳的目标解析（启动参数 > desktop.json > 默认库）、账户发现（accounts.go）与配置读写
-desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）
+desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（把引擎的 NativePlayer 接到 desktop/player）
+desktop/media/       ffmpeg cgo 封装：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
+desktop/player/      原生播放会话：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
+tools/ffmpeg-sdk/    build.sh（源码构建最小 LGPL ffmpeg，固定 URL+sha256+断言，并生成 许可/）、bundle.sh（dylib 进 .app、改 @rpath、重签）
+tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
                      frontend/dist/index.html（引导页，**源码**，别被忽略）+ build/appicon.svg+png（应用图标源，**源码**）
                      build/bin|darwin|windows|icon.iconset 是构建输出（.gitignore 只忽略这些）
 tests/integration/   L2 黑盒/灰盒（进程内执行 CLI；desktop_flow_test.go 覆盖外壳链路）
@@ -61,7 +66,7 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - **只新建账户**：不实现「导入私钥/助记词」，文档与提示保持红线（见 `internal/cli/root.go` 的 `redlineWarning`）。
 - **格式兼容**：`.svid` v1 头部 156B 定长、4 MiB 分块（`internal/vault/format.go`；布局见 `specs/001/plan.md` §4）。改布局 = 升 version，不得就地改 v1。
 - **依赖白名单**（按实际直接 import 列出）：go-ethereum `crypto`、go-bip39、btcsuite/btcd 的 `btcutil/hdkeychain` 与 `chaincfg`、cobra、`golang.org/x/term`、`golang.org/x/crypto`（hkdf/scrypt）。新增依赖须回评审门。
-- **引擎侧零额外依赖**：Wails v2 **只许出现在 `desktop/`**；`internal/...` 不得 import 它（登录页复用既有的 `html/template`）。
+- **引擎侧零额外依赖**：Wails v2 与 **ffmpeg/cgo 只许出现在 `desktop/`**；`internal/...`（含 `internal/play`）不得 import 它们——引擎只定义 `NativePlayer` 接口，外壳注入实现。这样 `internal/` 与 `cmd/` 保持纯 Go 可交叉编译。
 - **不 import go-ethereum `crypto/ecies`**：账户密钥来自 btcsuite/btcec 派生的 secp256k1，geth ecies 的曲线类型相等检查会拒绝跨实现调用；文件密钥封装用标准原语显式组合（ECDH + HKDF-SHA256 + AES-256-GCM），见 `internal/vault/wrap.go`。
 - **中文**：CLI 与播放页用户可见文案一律中文；术语用「密档/封存/启封」，禁用词见 `CONTEXT.md` 的 _Avoid_ 列。
 
@@ -75,6 +80,16 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - **L2 在进程内跑 CLI**：用 `cli.NewRootCmd()` 执行命令，注入脚本化 `cli.Prompt`、临时调低 `cli.ScryptN`（仅影响测试进程）；不要为测试另建入口。
 - **L3 起真实服务**，做 Range 逐字节比对、篡改检测、锁定清零、搬运；有 Chrome 时用无头 Chrome 做「原文件 vs 密档流」解码对照。
 - 无真实样本时 L3 退回合成 mp4。`fetch-samples.sh` 联网下载 4 个样本，其中 filesamples 的 `sample_640x360.mp4/.mov` 连原文件在 Chrome 里也不可解码（正常，走 mpv 提示路径）——不要误判为解密流缺陷。
+
+## 原生播放面（`desktop/player` + `desktop/media`，specs/003）
+
+- **链路**：`.svid` → `vault.Reader` → `io.ReaderAt` → ffmpeg 自定义 AVIO → 解码帧（内存）→ `AVSampleBufferDisplayLayer`；音频 → `AVSampleBufferAudioRenderer`；两者挂同一个 `AVSampleBufferRenderSynchronizer`（系统负责音画同步）。**明文不落盘、不经环回**：页面里没有任何媒体 URL。
+- **接口边界**：`internal/play/native.go` 只定义 `NativePlayer`/`NativeSession`；实现（`desktop/native.go` → `desktop/player`）由外壳注入 `LibraryOptions.Native` / `Options.Native`。CLI 不注入 → 仍走浏览器 `<video>` + `/media/<token>`。
+- **控制接口**（`/player/*`，全部要求已解锁，锁定态 **403**，不回登录页 HTML）：`state` / `play` / `pause` / `volume?v=` / `seek?t=` / `rect`（JSON `{x,y,w,h,vh}`，引擎做 CSS 左上 → Cocoa 左下翻转 `y' = vh - y - h`）/ `close`；打开会话是 `POST /play/open {"id":…}`。
+- **seek 两段式**：打开时 `media.ProbeSeekableFile` 预判（一次性解码器，不影响播放会话）；运行中返回 `ErrNoIndex` 就把 `nativeSeekable` 置 false 并让页面禁用进度条。**不可跳转时绝不调用底层 Seek**——失败会让解封装器进坏状态，连顺序播放都受影响。
+- **会话释放**：`/player/close`、锁定、窗口关闭都要 `Close()`；`Player.Close` 必须先叫停解码循环并 `<-loopDone`，**再**释放解码器与视图。顺序反了就是 use-after-free（真崩过：SIGSEGV in ffmpeg）。
+- **工具链**：`make ffmpeg-sdk`（`tools/ffmpeg-sdk/build.sh`）从源码构建最小 LGPL ffmpeg 到 `.sdk/ffmpeg`；`bundle.sh` 把 5 个 dylib 装进 `.app/Contents/Frameworks`、`install_name` 改 `@rpath`、只留 `@executable_path/../Frameworks`，改完 Mach-O **必须重签**。`dist` 有 **60MB 体积门禁**，随包放 `许可/`（LGPL 全文 + 源码获取方式，由 build.sh 生成），末尾用 `tools/ziputf8` 给中文文件名补 UTF-8 标志位。`bundle.sh` 还负责把 `Info.plist` 的版本号对齐 `$(VERSION)`、把 Wails 硬编码的 `CFBundleIdentifier`（`com.wails.<name>`）改成 `com.cc14514.safemedia`、填版权（bundle id 决定 webview 数据目录路径）。`make desktop-selftest`（`SAFEMEDIA_SELFTEST=1`）跑**包内**可执行文件，验证 dyld 真能从 `@rpath` 加载 5 个 dylib —— 这是「包能跑」唯一能自动化的那层，`dist` 已把它设为前置。
+- **测试要分两层**：`desktop/media` 用真实样本（`desktop/media/testdata/` 的 mkv/avi/flv）断言逐帧解码；`desktop/player` 在**屏幕外窗口**里真播（`playertest` 造 NSApp+窗口、`TestMain` 锁 OS 线程、pump 到 `status=rendering`），`-race` 必须全绿；引擎侧用假播放器（`internal/play/native_test.go`）。**「画面内容对不对」自动化测不了**（显示层像素不回 CPU），人眼验收是交付的一部分。
 
 ## 易错点（踩过的坑，别再踩）
 
@@ -99,6 +114,12 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - 播放页 `<aside class="tree">` 常驻左侧（`position:sticky; height:100vh`），`li.file.active` 高亮并 `scrollIntoView`；≤820px 移到播放器上方；全屏只 `<video>` 全屏。
 - **页面外观 = 原生深色 app，不是网页**（AC7.9，用户反馈「放个超链接就露馅」）：四页共用 `page.go` 的 `baseCSS`；可点元素一律 `<button>` 或 `<a class="btn">`（导航）／`<a class="row">`（整行可点列表行），禁止无 class 的裸 `<a>` 与 `text-decoration:underline`；工具栏 `header.toolbar > .tbwrap` 与正文同宽（`--content:840px`）左对齐。守护测试 `internal/play/page_style_test.go`（`styleFixturePages` 覆盖引擎全部页面）。改外观后想人眼核对：临时写个把页面渲染成 HTML 的夹具，用 headless Chrome `--screenshot` 出图看（夹具不入库）。
 - 改可见文案前先查是不是只对 CLI 成立：曾写「关闭命令行窗口即结束会话」，在桌面外壳里是错的（已改为「明文不落盘」）。
+
+13. **原生播放的两路要各自推进**：解码循环里曾写「视频没被 renderer 接受就 `continue`」，结果音频喂不进去、系统时钟（由音频设备驱动）走成 0.2 倍速、画面跟着慢。两路都要先尝试，只有都腾不出空间才等；`pendingVideo/pendingAudio` 与 `Seek` 共享，读写都要持锁。
+14. **AppKit 只能在同一个线程上访问**：测试里用 `TestMain` + `runtime.LockOSThread()` 固定线程、只在那里开/关窗口；`runMode:beforeDate:` **一有输入就立刻返回**，不会等满毫秒，所以「pump N 毫秒」必须按真实时间循环驱动，否则测试的等待时间全是假的。
+15. **`ditto -c -k` 不置 zip 的 UTF-8 标志位**：文件名里的 UTF-8 字节原样写入，macOS 归档实用工具显示正常，但 `unzip` 按 CP437 解 → `许?/`、`说??.txt`。`make dist` 末尾必须跑 `go run ./tools/ziputf8 <zip>`；`tests/e2e/dist_zip_test.go` 钉住产物里非 ASCII 名字都带 bit 11。
+16. **shell 里 `$VAR` 后面紧跟中文标点会被当成变量名的一部分**：`echo "${SDK}（…）"` 里的全角括号让 sh 把变量名解析成 `SDK（`，`set -u` 下直接 `unbound variable`——而且只在「跳过构建」那条分支才会踩到（缓存在时那段代码不执行）。变量后接非 ASCII 时一律写 `${VAR}`。
+17. **mpv 不能作为本项目依赖**：≥0.37 的 `meson.build` 里 `dependency('libplacebo')`/`dependency('libass')` 是裸依赖（无 `required:` 开关），`meson.options` 也没有关掉它们的选项 → 必然连带 libplacebo/vulkan + libass/freetype。要 demux+decode 就直接用 ffmpeg（见 ADR 0003）。
 
 ## 桌面外壳（`desktop/`，specs/002）
 

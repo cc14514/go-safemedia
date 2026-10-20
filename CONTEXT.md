@@ -83,6 +83,14 @@ _Avoid_：后端、核心库、backend、core
 把既有播放服务装进系统 webview 的原生窗口（`desktop/`），只负责窗口、登录入口与打包；不实现封存、启封与登录校验本身。
 _Avoid_：客户端、桌面版、GUI、前端、client、frontend
 
+**原生播放面**（Native Playback Surface）：
+桌面外壳里贴在 webview 之上的一层原生视图，由内嵌解码器（ffmpeg）解出的帧经系统显示层上屏，声音走系统音频渲染器，两者共用系统时钟。与「浏览器模式」（`<video>` + 环回流）相对。
+_Avoid_：播放器窗口、播放器插件、video 标签、player
+
+**解码器**（Decoder）：
+随桌面外壳分发的自建最小 LGPL ffmpeg（libavformat/libavcodec/libavutil/libswresample/libswscale）。只做解封装与解码，不做滤镜、封装、编码、网络串流，**不依赖 mpv**。
+_Avoid_：转码器、转码引擎、ffmpeg 播放器
+
 **登录页**（Login Page）：
 桌面外壳下，播放服务以锁定态启动后展示的第一个页面（仅 `127.0.0.1`）。页面里选择账户、提交该账户口令即解锁私钥并进入索引页；锁定后回到此页。
 _Avoid_：登录界面、login screen、认证页

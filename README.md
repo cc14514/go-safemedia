@@ -6,8 +6,8 @@
 - 纯 Go，单二进制，**完全离线**：不上链、不联网、无遥测。
 - 账户复用以太坊账户格式：BIP-39 助记词 → BIP-44 `m/44'/60'/0'/0/0` → secp256k1 → 标准 keystore v3（可用 MetaMask 等钱包打开验证）。
 - 密档 `.svid` = 156 字节定长头部 + 4 MiB 分块 AES-256-GCM（每块独立随机 nonce，可随机访问，**拖进度条不需要从头解密**）。
-- 播放走 `127.0.0.1` 环回 HTTP 流给系统浏览器 `<video>`；装了 mpv 可用 `--player mpv` 作全格式逃生通道。
-- 另有一个**桌面版外壳**（macOS 首版）：一个窗口 + 系统 webview，内部复用同一套环回播放页面，双击即用，不需要终端。
+- 命令行播放走 `127.0.0.1` 环回 HTTP 流给系统浏览器 `<video>`；装了 mpv 可用 `--player mpv` 作全格式逃生通道。
+- **桌面版外壳**（macOS，1.0.0 起）自带解码器：一个窗口里播放 **mp4 / mov / webm / mkv / avi / flv**（含 Xvid、Sorenson、VP6 这类浏览器不解码的老编码）。画面上屏走系统显示层，**明文只在内存里交给解码器，不落盘、不经环回**。
 
 ## 威胁模型（说清楚什么防、什么不防）
 
@@ -33,7 +33,7 @@ make build
 # 1) 新建账户（会显示 12 词助记词并要求抄写 + 抽查复述；账户文件默认 ~/.safemedia/keystore.json）
 safemedia account create
 
-# 2) 封存视频（不转码；mp4 / mov / webm）
+# 2) 封存视频（不转码；mp4 / mov / webm / mkv / avi / flv）
 safemedia seal ~/Movies/clip.mp4 -o ~/vaults/clip.mp4.svid   # 单个视频
 safemedia seal ~/Movies -o ~/vaults                          # 整个目录（递归）→ 另一个目录
 
@@ -45,13 +45,15 @@ safemedia play ~/vaults/clip.svid --player mpv      # 交给 mpv（HEVC 等）
 
 ## 桌面版（macOS，首版）
 
-不想开终端就用桌面版：一个原生窗口套系统 webview，内部仍是同一个环回引擎，播放页与目录树完全一致（首次进入是登录页，输入账户口令后即可浏览与播放；空闲 30 分钟自动回到登录页）。
+不想开终端就用桌面版：一个原生窗口套系统 webview，内部仍是同一个引擎（首次进入是登录页，输入账户口令后即可浏览；空闲 30 分钟自动回到登录页）。
+
+**播放是原生的**：视频由 app 内嵌的解码器（最小 LGPL ffmpeg）解码，画面贴在同一窗口里 webview 之上的原生视图上，声音走系统音频渲染器、两边共用一个时钟（音画同步）。所以 mkv / avi / flv 与浏览器不解码的老编码都能播，**不需要装 mpv**；控制条（播放/暂停、进度条、音量、全屏、空格/←/→）是自绘的，常驻画面下方、不压画面。没有索引的 mkv（缺 Cues）会提示「无法拖动进度，只能顺序播放」——顺序播放不受影响。
 
 登录页会在**下拉框里列出本机所有账户**（`~/.safemedia/*.json` 与 `~/.safemedia/accounts/*.json`；每项显示文件名 + 地址短形式），**必须选对账户并输入该账户的口令**才能解锁——选错账户不会解密任何内容，只会提示「口令错误或与所选账户不匹配」。
 
 **从 Release 安装**（推荐）：打开 [Releases 页面](https://github.com/cc14514/go-safemedia/releases/latest)，
 
-1. 下载 `safemedia_<版本>_darwin-arm64.zip` 并解压；
+1. 下载 `safemedia_<版本>_darwin-arm64.zip` 并解压（**需要 macOS 13+、Apple Silicon**；包内 `许可/` 是内嵌 ffmpeg 的 LGPL 材料）；
 2. 首次双击 `safemedia.app` 若被 Gatekeeper 拦住（未签名/未公证），执行一次：
 
    ```sh
@@ -63,8 +65,10 @@ safemedia play ~/vaults/clip.svid --player mpv      # 交给 mpv（HEVC 等）
 **从源码构建**（桌面外壳需要 `wails` CLI 与 Xcode 命令行工具，不需要 Node）：
 
 ```sh
-make desktop        # -> desktop/build/bin/safemedia.app
+make ffmpeg-sdk     # 首次构建内嵌的最小 LGPL ffmpeg（3–5 分钟；之后有 .complete 就跳过）
+make desktop        # -> desktop/build/bin/safemedia.app（自动先跑 ffmpeg-sdk，再装 dylib/打图标/重签）
 make desktop-run    # 构建并直接运行
+make desktop-selftest   # 只验证包内可执行文件能从 @rpath 加载解码器（不开窗口）
 ```
 
 只要**命令行**（纯 Go、无 cgo，可交叉编译到 Intel Mac / Windows / Linux）：
@@ -87,15 +91,15 @@ CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o safemedia-linux ./cmd/safeme
 
 **账户管理也在 app 里**：登录页点「账户管理」，可以**创建**（当场显示助记词并要求复述抽查）、**恢复**（助记词 / 恢复文件）、**删除**（需输该账户口令，文件移入回收目录、密档不动）。这些动作只在锁定态可用。命令行仍是等价的备用通道（`safemedia account create` / `account recover`，用 `--account ~/.safemedia/accounts/工作.json` 归置多个账户）。
 
-**封存视频也在 app 里**：有两条等价入口 —— 在「封存视频」面板点「**选择视频文件…／选择文件夹…**」（调用 macOS 自己的打开对话框，**不依赖拖放**），或把**视频文件**／**文件夹**拖进窗口。两者都会切到封存面板看**实时进度**（每个条目：名称、百分比、已写/总字节、状态；每秒刷新）。默认输出到**当前库根**（面板里可改，仅本次会话）；选定文件夹会递归展开其中的 mp4/mov/webm 并**保留相对目录结构**；非白名单、已存在的密档逐条给出原因并跳过，不影响其它条目；在系统对话框里取消不改变任何状态；未解锁时不会写任何文件（弹提示让你先解锁）；封存期间不触发空闲锁定，点「锁定」会中止队列并清理写了一半的文件；完成后自动重扫库根，新密档不用重启就能播。
+**封存视频也在 app 里**：有两条等价入口 —— 在「封存视频」面板点「**选择视频文件…／选择文件夹…**」（调用 macOS 自己的打开对话框，**不依赖拖放**），或把**视频文件**／**文件夹**拖进窗口。两者都会切到封存面板看**实时进度**（每个条目：名称、百分比、已写/总字节、状态；每秒刷新）。默认输出到**当前库根**（面板里可改，仅本次会话）；选定文件夹会递归展开其中的 mp4/mov/webm/mkv/avi/flv 并**保留相对目录结构**；非白名单、已存在的密档逐条给出原因并跳过，不影响其它条目；在系统对话框里取消不改变任何状态；未解锁时不会写任何文件（弹提示让你先解锁）；封存期间不触发空闲锁定，点「锁定」会中止队列并清理写了一半的文件；完成后自动重扫库根，新密档不用重启就能播。
 
 > 从源码调试时可以直接带参数启动（`make desktop-run ARGS=~/vaults`）；但**双击启动的 `.app` 不会收到启动参数**（macOS 经 LaunchServices 启动时不送达），所以选库请用上面的配置文件。命令行封存（`safemedia seal`）与 app 里共用同一套展开规则与格式，两者都可。
 
 **发布**（维护者）：
 
 ```sh
-make dist VERSION=0.2.0      # -> dist/safemedia_0.2.0_darwin-arm64.zip（.app + CLI）
-make release VERSION=0.2.0   # 上传到 GitHub Release（需 gh 已登录）
+make dist VERSION=1.0.0      # -> dist/safemedia_1.0.0_darwin-arm64.zip（.app + CLI）
+make release VERSION=1.0.0   # 上传到 GitHub Release（需 gh 已登录）
 ```
 
 ## 账户与恢复（两条独立路径）
