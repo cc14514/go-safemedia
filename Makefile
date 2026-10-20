@@ -7,7 +7,9 @@ VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"$$/\1/p' internal/version/ve
 LDFLAGS := -X github.com/cc14514/go-safemedia/internal/version.Version=$(VERSION)
 
 # 桌面外壳（Wails v2）。本机 npm 不可用，故用 -s 跳过前端构建（不需要 Node）。
-WAILS   ?= $(shell go env GOPATH)/bin/wails
+WAILS     ?= $(shell go env GOPATH)/bin/wails
+# 内嵌 ffmpeg 与外壳的最低 macOS 版本；必须与 tools/ffmpeg-sdk/build.sh 的 MIN_MACOS 一致。
+MIN_MACOS ?= 13.0
 DESKTOP := desktop/build/bin/safemedia.app
 ICONSET := desktop/build/icon.iconset
 # 图标源 SVG → PNG 用无头 Chrome（L3 已依赖它）；macOS 无内置 SVG 光栅化器（sips 不支持 SVG）。
@@ -30,7 +32,7 @@ build:
 
 ## L1 单元测试（开发者自检门禁）
 test-l1:
-	go test ./internal/... ./cmd/... ./desktop/...
+	go test ./internal/... ./cmd/... ./desktop/... ./tools/...
 
 ## L2 集成测试（Feature 完成门禁）
 test-l2:
@@ -60,8 +62,20 @@ smoke: build
 desktop:
 	@command -v $(WAILS) >/dev/null 2>&1 || { \
 	  echo "缺少 wails CLI。安装：go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0"; exit 1; }
-	cd desktop && $(WAILS) build -s -ldflags "$(LDFLAGS) -w -s"
+	@$(MAKE) --no-print-directory ffmpeg-sdk
+	cd desktop && CGO_CFLAGS="-mmacosx-version-min=$(MIN_MACOS)" CGO_LDFLAGS="-mmacosx-version-min=$(MIN_MACOS)" \
+	  $(WAILS) build -s -ldflags "$(LDFLAGS) -w -s"
 	@$(MAKE) --no-print-directory desktop-icon
+	@$(MAKE) --no-print-directory desktop-dylibs
+
+## 构建内嵌播放器所需的最小 LGPL ffmpeg（003）。产物在 .sdk/ffmpeg。
+## 首次构建约 3–5 分钟；之后只要 .sdk/ffmpeg/.complete 在就跳过。
+ffmpeg-sdk:
+	@test -f .sdk/ffmpeg/.complete || tools/ffmpeg-sdk/build.sh
+
+## 把 ffmpeg 的 dylib 装进 .app（改 install_name/rpath，见 tools/ffmpeg-sdk/bundle.sh）
+desktop-dylibs:
+	APP_VERSION=$(VERSION) tools/ffmpeg-sdk/bundle.sh $(DESKTOP)
 
 ## 用 sips + iconutil 重做 .icns 并重新自签（Wails 内置的 icns 编码器只写 5 个 @2x 尺寸、
 ## 且用最近邻算法缩放，小尺寸会糊；iconutil 会写全 10 个尺寸并做高质量缩放）
@@ -97,17 +111,30 @@ desktop-icon-svg:
 desktop-test:
 	go test ./desktop/... ./internal/desktopcfg/...
 
+## 打包后的启动自检：只验证 dyld 能从包内 @rpath 加载 5 个 ffmpeg 库（不开窗口）。
+## 这是「包能跑」唯一能自动化的那一层；画面内容靠人眼验收。
+desktop-selftest:
+	@SAFEMEDIA_SELFTEST=1 $(DESKTOP)/Contents/MacOS/safemedia
+
 ## 本地直接运行已构建的 .app（调试用）
 desktop-run: desktop
 	./$(DESKTOP)/Contents/MacOS/safemedia $(ARGS)
 
 ## 一条命令产出可分发产物：CLI + 桌面 .app，打成 zip
-##   默认版本取自 internal/version/version.go；发布时用 make dist VERSION=0.2.0
+##   默认版本取自 internal/version/version.go；发布时用 make dist VERSION=1.0.0
 dist: desktop
+	@$(MAKE) --no-print-directory desktop-selftest
+	@# .app 的版本号必须与 VERSION 一致（wails.json 只是兜底，见 bundle.sh ③b）
+	@v=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" $(DESKTOP)/Contents/Info.plist); \
+	 [ "$$v" = "$(VERSION)" ] || { echo "✗ .app 版本号 $$v ≠ $(VERSION)"; exit 1; }
 	rm -rf $(DIST)/$(PKGNAME)
 	mkdir -p $(DIST)/$(PKGNAME)
 	go build -trimpath -ldflags "$(LDFLAGS) -w -s" -o $(DIST)/$(PKGNAME)/safemedia ./cmd/safemedia
 	cp -R $(DESKTOP) $(DIST)/$(PKGNAME)/safemedia.app
+	@# LGPL 合规：随包提供许可证全文与「源码从哪来」。ffmpeg 是动态链接，
+	@# 用户可自行替换包内 dylib（见 许可/ffmpeg-源码获取.txt）。
+	mkdir -p $(DIST)/$(PKGNAME)/许可
+	cp .sdk/ffmpeg/许可/*.txt $(DIST)/$(PKGNAME)/许可/
 	printf '%s\n' \
 	  'go-safemedia $(VERSION) — $(ARCH)' \
 	  '' \
@@ -115,6 +142,7 @@ dist: desktop
 	  '  safemedia.app   桌面外壳（双击运行；打开后在索引页点「选择密档库」即可换扫描目录，选择会被记住）' \
 	  '                  （默认库 ~/.safemedia/library，可用 ~/.safemedia/desktop.json 的 library 预设）' \
 	  '  safemedia       命令行（封存/建账户/播放）' \
+	  '  许可/           内嵌 ffmpeg 的 LGPL 许可证与源码获取方式（本程序动态链接它）' \
 	  '' \
 	  '首次使用：' \
 	  '  1) 双击 safemedia.app，点「账户管理 → 创建账户」（当场显示助记词，请离线抄写）' \
@@ -128,9 +156,16 @@ dist: desktop
 	  '  这是未签名分发的正常现象（本版本不做签名公证）。在终端执行一次：' \
 	  '    xattr -dr com.apple.quarantine /Applications/safemedia.app' \
 	  '' \
-	  '明文只在内存与本机 127.0.0.1 环回中，不落盘。' \
+	  '明文只在内存中交给解码器与显示层，不落盘；命令行播放走本机 127.0.0.1 环回。' \
 	  > $(DIST)/$(PKGNAME)/说明.txt
+	@# 体积门禁：1.0.0 的预算是 60MB（内嵌解码器约 +18MB），超了就说明有人把
+	@# 不该带的东西塞进来了（滤镜/网络/程序/静态库），直接失败而不是悄悄发出去。
+	@size=$$(du -sm $(DESKTOP) | cut -f1); \
+	  echo "▶ .app 体积：$${size}MB"; \
+	  if [ "$$size" -gt 60 ]; then echo "✗ .app 超过 60MB 预算（$${size}MB）" >&2; exit 1; fi
 	cd $(DIST) && ditto -c -k --norsrc --keepParent $(PKGNAME) $(PKGNAME).zip
+	@# ditto 不置「文件名是 UTF-8」的标志位，GNU unzip 会把中文名解成乱码；补上 bit 11。
+	go run ./tools/ziputf8 $(DIST)/$(PKGNAME).zip
 	@echo "▶ 产物：$(DIST)/$(PKGNAME).zip"
 	@shasum -a 256 $(DIST)/$(PKGNAME).zip
 	@du -h $(DIST)/$(PKGNAME).zip

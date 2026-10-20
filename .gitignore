@@ -26,6 +26,8 @@ bin/
 .codegraph/
 *.test
 # --- 工具链状态（非项目源） ---
+# 自建的 ffmpeg SDK（源码/构建产物，由 make ffmpeg-sdk 生成；缓存 tarball 也在里面）
+/.sdk/
 .cortexkit/
 .omo/
 # --- 分发产物与桌面外壳构建输出（Wails 生成；源码是 main.go / wails.json / frontend/dist/index.html / build/appicon.svg+png） ---

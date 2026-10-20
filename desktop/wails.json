@@ -12,7 +12,7 @@
   },
   "info": {
     "productName": "go-safemedia",
-    "productVersion": "0.2.0",
+    "productVersion": "1.0.0",
     "comments": "离线加密视频密档的桌面播放外壳（复用本机环回引擎）"
   }
 }
