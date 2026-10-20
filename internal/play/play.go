@@ -44,6 +44,10 @@ type Options struct {
 	// Picker 提供系统原生的「选择视频文件…/选择文件夹…」对话框（US11）。
 	// 单密档模式没有封存面板，保留此注入面只为测试与调用方一致。
 	Picker FilePicker
+
+	// Native 非空时改用原生播放面（US12）：视频由外壳的原生视图出画，
+	// 页面只留控制条。为空则沿用浏览器 <video>（CLI 形态）。
+	Native NativePlayer
 }
 
 // Server 是单密档播放服务。
@@ -92,12 +96,14 @@ func New(opts Options) (*Server, error) {
 		preUnlocked: opts.Reader != nil,
 		dropToken:   randomToken(), // 单密档模式不注入 Sealer → /drop 返回 409
 		picker:      opts.Picker,   // 单密档模式无封存面板；保留注入面以便测试
+		native:      opts.Native,
 	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/drop/", s.core.handleDrop)
 	mux.HandleFunc("/media/"+token, s.handleMedia)
+	mux.HandleFunc("/play/open", s.handleNativeOpen)
 	s.handler = s.core.gate(mux)
 	return s, nil
 }
@@ -266,7 +272,32 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	writeNoCacheHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.core.isNativeMode() {
+		fmt.Fprint(w, nativePage(s.displayName(), "single", "", treeNode{}, ""))
+		return
+	}
 	fmt.Fprint(w, playerPage(s.displayName(), s.MediaPath(), "", treeNode{}, ""))
+}
+
+// handleNativeOpen 在原生播放模式下开始播放当前密档（US12）。
+// 读取器归 Server 所有，会话只借用，不负责关闭它。
+func (s *Server) handleNativeOpen(w http.ResponseWriter, r *http.Request) {
+	writeNoCacheHeaders(w)
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "只支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	rd := s.currentReader()
+	if rd == nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "尚未解锁"})
+		return
+	}
+	if err := s.core.openNative("single", s.displayName(), rd, rd.Size()); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": nativeErrorText(err)})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 // writeNoCacheHeaders 禁止浏览器缓存明文（威胁模型 b）。

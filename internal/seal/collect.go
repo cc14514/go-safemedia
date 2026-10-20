@@ -164,7 +164,7 @@ func walkDir(root, out string, outIsDir bool) ([]Job, []Reject, error) {
 			return nil
 		}
 		if _, _, err := vault.DetectFileContainer(path); err != nil {
-			rejects = append(rejects, Reject{Path: path, Reason: "非白名单容器（仅支持 mp4 / mov / webm）"})
+			rejects = append(rejects, Reject{Path: path, Reason: "非白名单容器（仅支持 mp4 / mov / webm / mkv / avi / flv）"})
 			return nil
 		}
 

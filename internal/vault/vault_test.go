@@ -49,6 +49,16 @@ func fakeContainer(hint string, size int) []byte {
 	case "webm":
 		patch(0, []byte{0x1A, 0x45, 0xDF, 0xA3})
 		patch(8, []byte("webm"))
+	case "mkv":
+		// EBML 头 + DocType "matroska"
+		patch(0, []byte{0x1A, 0x45, 0xDF, 0xA3})
+		patch(8, []byte("matroska"))
+	case "avi":
+		// RIFF....AVI
+		patch(0, []byte("RIFF"))
+		patch(8, []byte("AVI "))
+	case "flv":
+		patch(0, []byte{'F', 'L', 'V', 1, 5})
 	}
 	return b
 }

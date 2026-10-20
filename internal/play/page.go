@@ -660,7 +660,7 @@ var pageTmpl = template.Must(template.New("pages").Funcs(template.FuncMap{
 		return treeCtx{Node: n, Active: ctx.Active}
 	},
 }).Parse(baseCSS + accountsCSS + sealCSS + treeCSS + treeTmpl + playerSrc + indexSrc + librarySrc + loginSrc +
-	accountsSrc + createSrc + mnemonicSrc + recoverSrc + deleteSrc + sealSrc))
+	accountsSrc + createSrc + mnemonicSrc + recoverSrc + deleteSrc + sealSrc + nativeSrc))
 
 // playerPage 渲染播放页。tree 为空则不显示左侧目录树（单密档模式）。
 // Title 做 HTML 转义（密档文件名可能含任意字符）；back 为空则不显示返回链接。
@@ -968,4 +968,188 @@ type sealPanelView struct {
 // sealPanelPage 渲染封存面板（模板执行失败必须可见，不得静默截断）。
 func sealPanelPage(v sealPanelView) string {
 	return renderTemplate("seal", v)
+}
+
+// nativeSrc 是原生播放面的页面（US12）：视频由外壳的原生视图出画，
+// 这里只有控制条。与浏览器版共用同一套外观（baseCSS + 目录树）。
+const nativeSrc = `{{define "native"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{.Title}}</title>
+<style>
+{{template "baseCSS"}}
+  body { display:flex; min-height:100vh; }
+  main { flex:1; min-width:0; display:flex; flex-direction:column; padding:18px 22px 22px; }
+  .stagewrap { flex:1; min-height:0; display:flex; flex-direction:column; }
+  #stage { position:relative; flex:1; min-height:220px; background:#000; border-radius:10px;
+           box-shadow:0 10px 34px rgba(0,0,0,.55); overflow:hidden; }
+  /* 原生画面盖在 #stage 上；这块只提供尺寸与坐标，不放任何内容。 */
+  .bar { display:flex; align-items:center; gap:12px; margin-top:14px; }
+  .bar .time { font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--dim); min-width:104px; }
+  .bar .grow { flex:1; }
+  input[type=range] { -webkit-appearance:none; appearance:none; height:4px; border-radius:2px;
+                      background:#ffffff26; outline:none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:12px; height:12px; border-radius:50%;
+                      background:#f2f2f7; box-shadow:0 1px 3px #0009; cursor:pointer; }
+  input[type=range]:disabled { opacity:.45; }
+  input[type=range]:disabled::-webkit-slider-thumb { cursor:default; }
+  #seek { flex:1; }
+  #vol { width:86px; }
+  .title { font-size:13px; color:var(--dim); margin:0 0 12px; word-break:break-all; }
+  .msg { display:none; margin-top:12px; background:#3a2410; border:1px solid #7a4a12; color:#ffd9a0;
+         padding:10px 14px; border-radius:8px; font-size:13px; }
+  aside.tree { flex:0 0 272px; box-sizing:border-box; height:100vh; position:sticky; top:0; overflow:auto;
+               background:var(--bg-side); border-right:1px solid var(--line-soft); padding:12px 10px 28px; font-size:13px; }
+  aside.tree .sidehead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 2px 12px 4px; }
+  aside.tree .libtitle { font-size:12px; color:var(--dim); user-select:none; -webkit-user-select:none; }
+  aside.tree .sidehead a.btn { padding:3px 9px; min-height:22px; font-size:12px; }
+{{template "treeCSS"}}
+  @media (max-width:820px) {
+    body { flex-direction:column; }
+    aside.tree { width:100%; flex:none; height:auto; max-height:30vh; position:static;
+                 border-right:none; border-bottom:1px solid var(--line-soft); }
+  }
+</style>
+</head>
+<body>
+{{if .HasTree}}<aside class="tree">
+  <div class="sidehead">
+    <div class="libtitle">密档库 · {{.Count}} 个</div>
+    <a class="btn" href="/library">选择密档库…</a>
+  </div>
+  {{template "tree" .Tree}}
+</aside>
+{{end}}<main>
+<div class="title">{{.Title}}</div>
+<div class="stagewrap">
+  <div id="stage"></div>
+</div>
+<div class="bar">
+  <button id="toggle" class="btn primary" title="空格">播放</button>
+  <span class="time" id="clock">00:00 / 00:00</span>
+  <input id="seek" type="range" min="0" max="1000" value="0" step="1" title="拖动跳转">
+  <span class="grow"></span>
+  <span class="time">音量</span>
+  <input id="vol" type="range" min="0" max="100" value="100" step="1" title="音量">
+  {{if .Back}}<a class="btn" href="{{.Back}}">← 返回列表</a>{{end}}
+  <button id="lock">立即锁定并清理密钥</button>
+</div>
+<div class="msg" id="msg"></div>
+</main>
+<script>
+const ID = {{.ID}};
+const stage = document.getElementById('stage');
+const seek = document.getElementById('seek');
+const vol = document.getElementById('vol');
+const clock = document.getElementById('clock');
+const toggle = document.getElementById('toggle');
+const msg = document.getElementById('msg');
+let duration = 0, seekable = true, dragging = false, state = 'paused';
+
+function fmt(s){
+  if (!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return String(m).padStart(2,'0') + ':' + String(sec).padStart(2,'0');
+}
+function showMsg(t){ msg.textContent = t; msg.style.display = t ? 'block' : 'none'; }
+function syncRect(){
+  const r = stage.getBoundingClientRect();
+  fetch('/player/rect', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({x:r.left, y:r.top, w:r.width, h:r.height, vh: window.innerHeight})});
+}
+async function post(url){ try { return await (await fetch(url, {method:'POST'})).json(); } catch(e) { return {}; } }
+async function open(){
+  const r = await (await fetch('/play/open', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id: ID})})).json();
+  if (!r.ok) { showMsg(r.error || '无法打开这个密档'); document.documentElement.dataset.player = 'error'; return; }
+  syncRect();
+  post('/player/play');
+  document.documentElement.dataset.player = 'playing';
+}
+async function poll(){
+  let s;
+  try { s = await (await fetch('/player/state')).json(); } catch(e) { return; }
+  if (!s.ok) return;
+  state = s.state || 'paused';
+  duration = s.duration || 0;
+  if (s.seekable === false && seekable) { seekable = false; seek.disabled = true; showMsg('此视频没有索引，无法拖动进度，只能顺序播放'); }
+  if (s.error) showMsg(s.error);
+  if (!dragging && duration > 0) {
+    seek.value = String(Math.round(Math.min(1, (s.position||0)/duration) * 1000));
+  }
+  clock.textContent = fmt(s.position) + ' / ' + fmt(duration);
+  toggle.textContent = state === 'playing' ? '暂停' : (state === 'ended' ? '重播' : '播放');
+  toggle.disabled = state === 'error';
+  document.documentElement.dataset.player = state;
+}
+toggle.addEventListener('click', async () => {
+  if (state === 'playing') { state = 'paused'; await post('/player/pause'); }
+  else { state = 'playing'; await post('/player/play'); }
+  poll();
+});
+seek.addEventListener('pointerdown', () => { dragging = true; });
+seek.addEventListener('pointerup', async () => {
+  dragging = false;
+  if (!seekable || duration <= 0) return;
+  const t = (Number(seek.value) / 1000) * duration;
+  const r = await (await fetch('/player/seek?t=' + t.toFixed(3), {method:'POST'})).json();
+  if (r && r.seekable === false) { seekable = false; seek.disabled = true; }
+  if (r && r.error) showMsg(r.error);
+});
+vol.addEventListener('input', () => { post('/player/volume?v=' + (Number(vol.value)/100).toFixed(2)); });
+document.getElementById('lock').addEventListener('click', async () => {
+  let alive = false;
+  try { const r = await fetch('/lock', {method:'POST'}); alive = r.ok; } catch(e) {}
+  document.documentElement.dataset.player = 'locked';
+  post('/player/close');
+  document.getElementById('lock').disabled = true;
+  showMsg('已锁定：密钥已从内存清零。');
+  if (alive) location.replace('/');
+});
+window.addEventListener('keydown', (e) => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if (e.code === 'Space') { e.preventDefault(); toggle.click(); }
+  if (e.code === 'ArrowLeft' && seekable && duration > 0) { post('/player/seek?t=' + Math.max(0, currentPos() - 5)); }
+  if (e.code === 'ArrowRight' && seekable && duration > 0) { post('/player/seek?t=' + Math.min(duration, currentPos() + 5)); }
+});
+function currentPos(){ return (Number(seek.value) / 1000) * duration; }
+window.addEventListener('resize', syncRect);
+window.addEventListener('pagehide', () => { navigator.sendBeacon && navigator.sendBeacon('/player/close'); });
+const act = document.querySelector('aside.tree li.file.active');
+if (act) act.scrollIntoView({ block: 'nearest' });
+open();
+setInterval(poll, 250);
+</script>
+</body>
+</html>{{end}}`
+
+// nativePage 渲染原生播放面（US12）。
+func nativePage(name, id, back string, tree treeNode, active string) string {
+	title := strings.TrimSpace(name)
+	if title == "" {
+		title = "go-safemedia 播放"
+	}
+	var b strings.Builder
+	err := pageTmpl.ExecuteTemplate(&b, "native", struct {
+		Title   string
+		ID      string
+		Back    string
+		Tree    treeCtx
+		HasTree bool
+		Count   int
+	}{
+		Title:   title,
+		ID:      id,
+		Back:    back,
+		Tree:    treeCtx{Node: tree, Active: active},
+		HasTree: !tree.empty(),
+		Count:   tree.count(),
+	})
+	if err != nil {
+		return renderError(err)
+	}
+	return b.String()
 }

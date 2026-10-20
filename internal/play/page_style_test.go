@@ -15,6 +15,8 @@ func styleFixturePages() map[string]string {
 	return map[string]string{
 		"index":  indexPage(tree, "/lib", false),
 		"player": playerPage("one.mp4.svid", "/media/tok/aaa", "/watch/aaa", tree, "/watch/aaa"),
+		// US12：原生播放面（视频由外壳出画，页面只有控制条）。
+		"native": nativePage("one.mp4.svid", "aaa", "/", tree, "/watch/aaa"),
 		"picker": libraryPage(pickerView{Root: "/lib", Path: "/lib", Up: "/library?path=/",
 			Vaults: 2, Crumbs: []pickerCrumb{{Name: "lib", Last: true}},
 			Dirs: []pickerDir{{Name: "a", Link: "/library?path=/lib/a", Vaults: 1, SubDirs: 0}}}),

@@ -30,6 +30,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/cc14514/go-safemedia/desktop/media"
 	"github.com/cc14514/go-safemedia/internal/account"
 	"github.com/cc14514/go-safemedia/internal/desktopcfg"
 	"github.com/cc14514/go-safemedia/internal/play"
@@ -158,12 +159,39 @@ func (a *App) shutdown(context.Context) {
 	}
 }
 
+// homeDir 返回数据目录：默认 ~，可用 SAFEMEDIA_HOME 覆盖
+// （便于把整个状态放进临时目录做端到端验证，也方便用户自带数据目录）。
+func homeDir() (string, error) {
+	if h := os.Getenv("SAFEMEDIA_HOME"); h != "" {
+		return h, nil
+	}
+	return os.UserHomeDir()
+}
+
+// selfTest 是打包后的启动自检：只验证「包内的 @rpath 动态库能被 dyld 加载」，
+// 不开窗口、不碰账户与密档。用法：SAFEMEDIA_SELFTEST=1 safemedia.app/Contents/MacOS/safemedia
+//
+// 存在的理由：dyld 的搜索路径只有在真跑包里那个可执行文件时才算被验证过，
+// 而开窗口的人工冒烟会闪一下屏幕、也没法进自动化。
+func selfTest() int {
+	v := media.Version()
+	if v == "" {
+		fmt.Fprintln(os.Stderr, "[selftest] ✗ 内嵌解码器加载失败")
+		return 1
+	}
+	fmt.Printf("[selftest] OK 内嵌解码器 %s；版本 %s\n", v, version.String())
+	return 0
+}
+
 func main() {
+	if os.Getenv("SAFEMEDIA_SELFTEST") != "" {
+		os.Exit(selfTest())
+	}
 	app := &App{}
 	title := "go-safemedia"
 	boot := bootInfo{Version: version.String(), Title: title}
 
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	switch {
 	case err != nil:
 		boot.Error = "无法确定用户主目录：" + err.Error()
@@ -276,9 +304,10 @@ func buildEngine(target desktopcfg.Target, home string, cfg desktopcfg.Config, p
 		Accounts:      func() []play.AccountOption { return playAccounts(home, cfg) },
 		AccountsAdmin: accountAdmin{home: home, cfg: cfg, inner: admin},
 		IdleTimeout:   play.DefaultIdleTimeout,
-		SoftLock:      true,        // 锁定后回到登录页，而不是关停（AC3.1/AC3.2）
-		Sealer:        newSealer(), // 拖入视频即封存（US10）
-		Picker:        picker,      // 「选择视频文件…／选择文件夹…」（US11）
+		SoftLock:      true,              // 锁定后回到登录页，而不是关停（AC3.1/AC3.2）
+		Sealer:        newSealer(),       // 拖入视频即封存（US10）
+		Picker:        picker,            // 「选择视频文件…／选择文件夹…」（US11）
+		Native:        newNativePlayer(), // 原生播放面（US12）：ffmpeg 解码 + AVFoundation 出画
 		Unlock: func(accountID, password string) (*ecdsa.PrivateKey, error) {
 			// 二次校验：即便引擎侧校验被绕过，也不按任意路径加载 keystore（AC8.7）。
 			discovered := desktopcfg.ListAccounts(home, cfg)

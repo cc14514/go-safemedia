@@ -25,7 +25,7 @@ func newSealCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "seal <视频文件|目录>...",
 		Short: "把视频封存为 .svid 密档（分块 AES-256-GCM，可拖进度）",
-		Long: `把 mp4 / mov / webm 封存为 .svid 密档。
+		Long: `把 mp4 / mov / webm / mkv / avi / flv 封存为 .svid 密档。
 
 输入可以是视频文件，也可以是一个目录——目录会被递归遍历，
 其中的白名单视频逐个封存（隐藏项、符号链接、已有 .svid 自动跳过）。
@@ -58,7 +58,7 @@ func newSealCmd() *cobra.Command {
 			}
 			jobs := collected.Jobs
 			if len(jobs) == 0 {
-				return fmt.Errorf("没有找到可封存的文件（支持的容器：mp4 / mov / webm）")
+				return fmt.Errorf("没有找到可封存的文件（支持的容器：mp4 / mov / webm / mkv / avi / flv）")
 			}
 			if collected.Skipped > 0 {
 				fmt.Fprintf(w, "跳过 %d 个非视频文件\n", collected.Skipped)

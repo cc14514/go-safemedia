@@ -11,8 +11,8 @@ import (
 	"github.com/cc14514/go-safemedia/internal/vault"
 )
 
-// TestDetectContainerWhitelist 覆盖 T2.1 白名单：mp4/mov(ftyp)、webm(EBML) 通过，
-// mkv(matroska)/未知/非视频 拒绝。
+// TestDetectContainerWhitelist 覆盖 T2.1 白名单：mp4/mov(ftyp)、webm/mkv(EBML)、
+// avi(RIFF)、flv 通过；未知 EBML、非视频、过短头部拒绝（1.0.0 起 mkv/avi/flv 入白名单）。
 func TestDetectContainerWhitelist(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -24,10 +24,12 @@ func TestDetectContainerWhitelist(t *testing.T) {
 		{"mp4", fakeContainer("mp4", 64), vault.ContainerMP4, "mp4", false},
 		{"mov(qt)", fakeContainer("mov", 64), vault.ContainerMOV, "mov", false},
 		{"webm", fakeContainer("webm", 64), vault.ContainerWebM, "webm", false},
-		{"mkv", append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte(".......matroska")...), 0, "", true},
+		{"mkv", append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte(".......matroska")...), vault.ContainerMKV, "mkv", false},
 		{"ebml-unknown", append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte(".......nonsense")...), 0, "", true},
-		{"avi", []byte("RIFF....AVI "), 0, "", true},
-		{"flv", []byte("FLV\x01......."), 0, "", true},
+		{"avi", []byte("RIFF....AVI "), vault.ContainerAVI, "avi", false},
+		{"flv", []byte("FLV\x01......."), vault.ContainerFLV, "flv", false},
+		{"riff-wav", []byte("RIFF....WAVE"), 0, "", true},
+		{"flv-v2", []byte("FLV\x02......."), 0, "", true},
 		{"text", []byte("just some text, definitely not video"), 0, "", true},
 		{"too-short", []byte("fty"), 0, "", true},
 	}
@@ -74,6 +76,10 @@ func TestDetectFileContainer(t *testing.T) {
 		{"a.mov", fakeContainer("mov", 600), vault.ContainerMOV},
 		{"a.webm", fakeContainer("webm", 600), vault.ContainerWebM},
 		{"tiny.mp4", fakeContainer("mp4", 16), vault.ContainerMP4},
+		// 1.0.0（003）：mkv / avi / flv 进白名单（桌面外壳用内嵌 ffmpeg 解码）。
+		{"a.mkv", fakeContainer("mkv", 600), vault.ContainerMKV},
+		{"a.avi", fakeContainer("avi", 600), vault.ContainerAVI},
+		{"a.flv", fakeContainer("flv", 600), vault.ContainerFLV},
 	} {
 		hint, _, err := vault.DetectFileContainer(write(tc.name, tc.data))
 		if err != nil {
@@ -90,7 +96,12 @@ func TestDetectFileContainer(t *testing.T) {
 	}{
 		{"notes.txt", []byte("hello world")},
 		{"empty.mp4", nil},
-		{"mkv-like", append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte(".......matroska")...)},
+		// RIFF 但 FourCC 不是 AVI（wav）→ 拒绝
+		{"sound.wav", append([]byte("RIFF....WAVE"), bytes.Repeat([]byte{0}, 100)...)},
+		// 未知 EBML 文档类型 → 拒绝
+		{"weird.ebml", append([]byte{0x1A, 0x45, 0xDF, 0xA3}, []byte(".......something")...)},
+		// FLV 版本不是 1 → 拒绝
+		{"bad.flv", []byte{'F', 'L', 'V', 2, 0, 0, 0, 9}},
 	} {
 		if _, _, err := vault.DetectFileContainer(write(tc.name, tc.data)); err == nil {
 			t.Fatalf("%s 不该被识别为视频", tc.name)
@@ -234,8 +245,9 @@ func TestVaultHidesVideoStructure(t *testing.T) {
 func TestSealRejectsUnsupportedContainerAtSeal(t *testing.T) {
 	priv := newKey(t)
 	dir := t.TempDir()
-	src := filepath.Join(dir, "movie.avi")
-	plain := append([]byte("RIFF....AVI "), bytes.Repeat([]byte{0x41}, 2000)...)
+	// 用 AVI 之外的容器（wav）验证白名单仍然生效。
+	src := filepath.Join(dir, "movie.wav")
+	plain := append([]byte("RIFF....WAVE"), bytes.Repeat([]byte{0x41}, 2000)...)
 	if err := os.WriteFile(src, plain, 0o644); err != nil {
 		t.Fatal(err)
 	}

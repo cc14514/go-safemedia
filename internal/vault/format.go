@@ -28,6 +28,11 @@ const (
 	ContainerMP4  byte = 1
 	ContainerWebM byte = 2
 	ContainerMOV  byte = 3
+	// 1.0.0（003）追加：mkv / avi / flv。**只追加不改既有值**——
+	// v1 头部已冻结，改动会让旧密档显示成错误的格式名。
+	ContainerMKV byte = 4
+	ContainerAVI byte = 5
+	ContainerFLV byte = 6
 )
 
 // Magic 是 .svid 文件头四字节。

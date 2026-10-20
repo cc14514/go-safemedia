@@ -57,6 +57,7 @@ type coreConfig struct {
 	sealDefaultOut func() string              // 默认输出目录（库根）
 	dropToken      string                     // 拖放投递 token（随机）
 	picker         FilePicker                 // 系统原生选择对话框（US11；CLI 不注入）
+	native         NativePlayer               // 原生播放面（US12；CLI 不注入）
 }
 
 // core 是单文件模式与目录模式共用的生命周期：监听、门控、空闲监控、锁定。
@@ -98,6 +99,14 @@ type core struct {
 	dropToken      string
 	picker         FilePicker // US11：系统原生选择对话框（nil = 面板不渲染选择按钮）
 
+	// 原生播放面（US12）：native 为 nil 表示走浏览器 <video>。
+	native         NativePlayer
+	nativeMu       sync.Mutex
+	nativeSession  NativeSession
+	nativeID       string
+	nativeName     string
+	nativeSeekable bool
+
 	last     atomic.Int64 // 最近一次请求时间（UnixNano）
 	locked   atomic.Bool  // 密钥已清零（需要再次解锁）
 	unlocked atomic.Bool  // 密钥在内存
@@ -136,6 +145,7 @@ func newCore(cfg coreConfig) *core {
 		sealDefaultOut: cfg.sealDefaultOut,
 		dropToken:      cfg.dropToken,
 		picker:         cfg.picker,
+		native:         cfg.native,
 	}
 	c.unlocked.Store(cfg.preUnlocked)
 	c.locked.Store(!cfg.preUnlocked)
@@ -237,6 +247,8 @@ func (c *core) lock(reason string) {
 	c.idleGen.Add(1) // 作废空闲监视
 	// 显式锁定同时中止封存队列（AC10.9）：正在写的那份密档按取消处理（删除半成品）。
 	c.cancelSeal()
+	// 原生播放面持有解密后的数据，锁定必须立刻关掉它（US12）。
+	c.closeNative()
 	if c.onLockExtra != nil {
 		c.onLockExtra()
 	}
@@ -311,6 +323,12 @@ func (c *core) gate(content http.Handler) http.Handler {
 				http.Error(w, "未解锁：请先在登录页输入口令", http.StatusForbidden)
 				return
 			}
+			// 原生播放的机器接口也一律拒绝：给它们回登录页 HTML 没有意义，
+			// 页面拿到的是 200 + HTML，会把「锁定了」误当成「播放器坏了」。
+			if isNativeAPI(r.URL.Path) {
+				http.Error(w, "未解锁：请先在登录页输入口令", http.StatusForbidden)
+				return
+			}
 			c.renderLogin(w, "")
 			return
 		}
@@ -320,6 +338,11 @@ func (c *core) gate(content http.Handler) http.Handler {
 		}
 		if r.URL.Path == "/lock" {
 			handleLockRequest(c)(w, r)
+			return
+		}
+		// 原生播放控制（US12）：必须在解锁态，且与会话 cookie 同样受保护。
+		if strings.HasPrefix(r.URL.Path, "/player/") {
+			c.handlePlayerAPI(w, r)
 			return
 		}
 		content.ServeHTTP(w, r)

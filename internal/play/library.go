@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -140,6 +141,10 @@ type LibraryOptions struct {
 	// Picker 提供系统原生的「选择视频文件…/选择文件夹…」对话框（US11）。
 	// 为 nil 时封存面板不渲染这两个按钮；由外壳注入（引擎不 import Wails）。
 	Picker FilePicker
+
+	// Native 非空时改用原生播放面（US12）：视频由外壳的原生视图出画，
+	// 页面只留控制条；为 nil 时沿用浏览器 <video>（CLI 形态）。
+	Native NativePlayer
 }
 
 // Library 是目录（多密档）播放服务。
@@ -271,12 +276,14 @@ func NewLibrary(opts LibraryOptions) (*Library, error) {
 		sealDefaultOut: l.Root,
 		dropToken:      randomToken(),
 		picker:         opts.Picker,
+		native:         opts.Native,
 	})
 	l.tree = buildTree(l.order)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", l.handleIndex)
 	mux.HandleFunc("/watch/", l.handleWatch)
+	mux.HandleFunc("/play/open", l.handleNativeOpen)
 	mux.HandleFunc("/library", l.handleLibrary)
 	mux.HandleFunc("/library/", l.handleLibrary)
 	mux.HandleFunc("/seal", l.core.handleSeal)
@@ -697,7 +704,62 @@ func (l *Library) handleWatch(w http.ResponseWriter, r *http.Request) {
 	writeNoCacheHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// 播放页左侧常驻目录树（AC5.5），当前条目高亮。
+	if l.core.isNativeMode() {
+		fmt.Fprint(w, nativePage(e.Name, e.id, "/", tree, "/watch/"+e.id))
+		return
+	}
 	fmt.Fprint(w, playerPage(e.Name, "/media/"+l.token+"/"+e.id, "/", tree, "/watch/"+e.id))
+}
+
+// handleNativeOpen 在原生播放模式下为某个条目打开播放会话（US12）。
+// 明文只经内存交给外壳的解码器，不落盘、不走 HTTP 媒体流。
+func (l *Library) handleNativeOpen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "只支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	writeNoCacheHeaders(w)
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "参数错误"})
+		return
+	}
+
+	l.mu.RLock()
+	e, ok := l.byID[body.ID]
+	priv := l.priv
+	l.mu.RUnlock()
+	if !ok {
+		writeJSON(w, map[string]any{"ok": false, "error": "条目不存在"})
+		return
+	}
+	vr, err := vault.Open(e.Path, priv)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := l.core.openNative(body.ID, e.Name, vr, vr.Size()); err != nil {
+		// 打不开就把读取器关掉，别把密钥留在内存里。
+		vr.Close()
+		writeJSON(w, map[string]any{"ok": false, "error": nativeErrorText(err)})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// nativeErrorText 把解码器的失败原因翻成给用户看的中文。
+func nativeErrorText(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrNoIndex):
+		return "此视频没有索引，无法拖动进度，只能顺序播放"
+	default:
+		return err.Error()
+	}
 }
 
 func (l *Library) handleMedia(w http.ResponseWriter, r *http.Request) {

@@ -400,6 +400,12 @@ func containerName(hint byte) string {
 		return "mov"
 	case ContainerWebM:
 		return "webm"
+	case ContainerMKV:
+		return "mkv"
+	case ContainerAVI:
+		return "avi"
+	case ContainerFLV:
+		return "flv"
 	}
 	return "未知"
 }
