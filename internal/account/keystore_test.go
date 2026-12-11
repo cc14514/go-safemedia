@@ -3,6 +3,7 @@ package account_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -94,6 +95,9 @@ func TestKeystoreTamperDetected(t *testing.T) {
 }
 
 func TestKeystoreFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 没有 POSIX 权限位：os.Chmod 只映射只读属性，访问控制由 ACL 继承")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sub", "keystore.json")
 	acct := newTestAccount(t)

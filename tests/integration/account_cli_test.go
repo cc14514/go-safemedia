@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -115,7 +116,7 @@ func extractAddress(out string) string {
 func TestM1AccountCLIFullFlow(t *testing.T) {
 	dir := t.TempDir()
 	keystore := dir + "/keystore.json"
-	recovery := dir + "/recovery.json"
+	recovery := filepath.Join(dir, "recovery.json")
 
 	// 1) create：设置登录口令（两次）→ 抄写确认助记词
 	s := &script{secrets: []string{"correct horse battery", "correct horse battery"}}

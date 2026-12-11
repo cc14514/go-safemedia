@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"testing"
 	"time"
@@ -395,6 +396,9 @@ func TestQueueCancelBeforeStartMarksAllCanceled(t *testing.T) {
 }
 
 func TestQueueFailureCleansPartialWhenAsked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 目录的只读属性不阻止写入（需 ACL），无法用 0500 模拟不可写目标")
+	}
 	dir := t.TempDir()
 	// 源文件声明 1MiB 但实际只有一小段：封存中途失败（明文不足），应清理半成品。
 	src := filepath.Join(dir, "truncated.mp4")

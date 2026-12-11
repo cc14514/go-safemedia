@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -115,6 +116,9 @@ func TestResolveExpandsTildeAndUsesConfigAccount(t *testing.T) {
 
 // T3.3：配置读写的三态（缺省 / 合法 / 损坏）。
 func TestConfigLoadThreeStates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 没有 POSIX 权限位：配置文件的 0600 无法用 Mode().Perm() 断言")
+	}
 	home := t.TempDir()
 
 	// 缺省：不报错，返回零值

@@ -741,7 +741,8 @@ func (l *Library) handleNativeOpen(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := l.core.openNative(body.ID, e.Name, vr, vr.Size()); err != nil {
+	// 这份 Reader 是本次播放专用的：会话接管它的生命周期，关闭会话时一并关掉。
+	if err := l.core.openNative(body.ID, e.Name, vr, vr.Size(), true); err != nil {
 		// 打不开就把读取器关掉，别把密钥留在内存里。
 		vr.Close()
 		writeJSON(w, map[string]any{"ok": false, "error": nativeErrorText(err)})

@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -103,6 +104,7 @@ type core struct {
 	native         NativePlayer
 	nativeMu       sync.Mutex
 	nativeSession  NativeSession
+	nativeCloser   io.Closer // 原生会话持有的解密读取器；关闭会话时必须一并关闭
 	nativeID       string
 	nativeName     string
 	nativeSeekable bool
@@ -279,6 +281,8 @@ func (c *core) shutdown() error {
 	c.closed.Store(true)
 	c.idleGen.Add(1)
 	c.cancelSeal() // 关停同样中止封存（半成品按取消处理）
+	// 原生会话持有解密读取器；关停时同样要关掉，否则 Windows 上文件句柄会一直占用。
+	c.closeNative()
 	if c.onLockExtra != nil {
 		c.onLockExtra()
 	}

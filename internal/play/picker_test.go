@@ -154,13 +154,18 @@ func TestPickerDrillsDownAndHandlesBadPath(t *testing.T) {
 	html := bodyOf(t, mustGet(t, http.DefaultClient, ts.URL+"/library?path="+url.QueryEscape(sub)))
 	for _, want := range []string{
 		"本目录直接包含 2 个密档",
-		`<span class="cur">a</span>`,
 		`value="` + sub + `"`,
 		"↑ 上级目录",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("下钻页面缺少 %q:\n%s", want, html)
 		}
+	}
+	// 面包屑末段在 Unix 是单段名 ``a``，Windows 上页面会把盘符路径作为一段显示；
+	// 两种平台都只断言路径末段。
+	cur := regexp.MustCompile(`<span class="cur">([^<]*)</span>`).FindStringSubmatch(html)
+	if cur == nil || filepath.Base(strings.TrimSpace(cur[1])) != "a" {
+		t.Fatalf("面包屑末段不是子目录 a: %q\n%s", cur, html)
 	}
 
 	// 非法路径：仍然 200（页面内提示），回退浏览当前库根，说明原因。

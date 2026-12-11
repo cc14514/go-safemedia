@@ -59,8 +59,13 @@ func (c *core) nativePlayer() NativePlayer { return c.native }
 // isNativeMode 判断是否走原生播放面。
 func (c *core) isNativeMode() bool { return c.native != nil }
 
-// openNative 为某个条目打开原生播放会话。ary 是已启封的读取器。
-func (c *core) openNative(id, name string, r io.ReaderAt, size int64) error {
+// openNative 为某个条目打开原生播放会话。r 是已启封的读取器。
+//
+// ownReader 表示会话接管读取器的生命周期：库模式每次播放都新开一份 Reader，
+// 会话结束（关闭/换片/锁定/关停）时必须关掉它，否则文件句柄会一直占用
+// （Windows 上表现为密档删不掉、移不走）。单密档模式由 Server 持有 Reader，
+// 续播还要复用，因此只借用、不在这里关（由 Server.wipe 负责）。
+func (c *core) openNative(id, name string, r io.ReaderAt, size int64, ownReader bool) error {
 	np := c.nativePlayer()
 	if np == nil {
 		return errors.New("当前模式不支持原生播放")
@@ -69,15 +74,26 @@ func (c *core) openNative(id, name string, r io.ReaderAt, size int64) error {
 	if err != nil {
 		return err
 	}
+	var closer io.Closer
+	if ownReader {
+		if cl, ok := r.(io.Closer); ok {
+			closer = cl
+		}
+	}
 	c.nativeMu.Lock()
 	old := c.nativeSession
+	oldCloser := c.nativeCloser
 	c.nativeSession = sess
+	c.nativeCloser = closer
 	c.nativeID = id
 	c.nativeName = name
 	c.nativeSeekable = sess.Seekable()
 	c.nativeMu.Unlock()
 	if old != nil {
 		old.Close()
+	}
+	if oldCloser != nil {
+		_ = oldCloser.Close()
 	}
 	return nil
 }
@@ -86,11 +102,16 @@ func (c *core) openNative(id, name string, r io.ReaderAt, size int64) error {
 func (c *core) closeNative() {
 	c.nativeMu.Lock()
 	sess := c.nativeSession
+	closer := c.nativeCloser
 	c.nativeSession = nil
+	c.nativeCloser = nil
 	c.nativeID = ""
 	c.nativeMu.Unlock()
 	if sess != nil {
 		sess.Close()
+	}
+	if closer != nil {
+		_ = closer.Close()
 	}
 }
 

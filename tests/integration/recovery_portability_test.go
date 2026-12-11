@@ -159,7 +159,7 @@ func TestM5VaultIsPortableAcrossHomes(t *testing.T) {
 	copyFile(t, vaultA, vaultB, 0o600)
 
 	// 切到 B 机 HOME，且不带 --account（走默认路径）
-	t.Setenv("HOME", homeB)
+	setHome(t, homeB)
 	buf, done := startCLI(t, &script{secrets: []string{pw}},
 		"--account=", "play", vaultB, "--no-browser", "--idle", "5m")
 	base := waitForURL(t, buf)
@@ -191,7 +191,7 @@ func TestM5VaultWithoutAccountCannotPlay(t *testing.T) {
 	vaultB := filepath.Join(homeB, "secret.svid")
 	copyFile(t, vaultA, vaultB, 0o600)
 
-	t.Setenv("HOME", homeB)
+	setHome(t, homeB)
 	buf, done := startCLI(t, &script{secrets: []string{pw}},
 		"--account=", "play", vaultB, "--no-browser")
 	select {

@@ -7,10 +7,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+// TestMain 让测试二进制兼作「假 mpv」：被 runMpv 以 mpv 之名启动时，
+// 把 argv 写进 FAKE_MPV_ARGS_FILE 后退出。这样 Windows（不能直接执行
+// `#!/bin/sh` 脚本）与 Unix 走同一套断言，不需要额外的编译器。
+func TestMain(m *testing.M) {
+	if f := os.Getenv("FAKE_MPV_ARGS_FILE"); f != "" {
+		_ = os.WriteFile(f, []byte(strings.Join(os.Args[1:], "\n")+"\n"), 0o600)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // TestM4PlayDirectoryIndex 覆盖 AC5.1–AC5.3：目录索引列出全部密档、点选可播、无额外元数据。
 func TestM4PlayDirectoryIndex(t *testing.T) {
@@ -166,12 +178,23 @@ func TestM4MpvModePassesLoopbackURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	argsFile := filepath.Join(dir, "mpv-args.txt")
-	scriptBody := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$MPV_ARGS_FILE\"\n"
-	if err := os.WriteFile(filepath.Join(binDir, "mpv"), []byte(scriptBody), 0o755); err != nil {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mpvName := "mpv"
+	if runtime.GOOS == "windows" {
+		mpvName = "mpv.exe"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, mpvName), body, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	t.Setenv("MPV_ARGS_FILE", argsFile)
+	t.Setenv("FAKE_MPV_ARGS_FILE", argsFile)
 
 	buf, done := startCLI(t, &script{secrets: []string{pw}},
 		"--account", keystore, "play", dst, "--player", "mpv", "--idle", "10m")

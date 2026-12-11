@@ -133,6 +133,8 @@ func (s *Server) wipe() {
 	defer s.mu.Unlock()
 	if s.reader != nil {
 		s.reader.Wipe()
+		// 锁定/关停后不再需要这份读取器；关掉文件句柄（Windows 上不关就删不掉/移不走）。
+		_ = s.reader.Close()
 	}
 }
 
@@ -293,7 +295,8 @@ func (s *Server) handleNativeOpen(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "尚未解锁"})
 		return
 	}
-	if err := s.core.openNative("single", s.displayName(), rd, rd.Size()); err != nil {
+	// 读取器归 Server 所有（锁定时由 wipe 关闭），会话只借用，可反复续播。
+	if err := s.core.openNative("single", s.displayName(), rd, rd.Size(), false); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": nativeErrorText(err)})
 		return
 	}
