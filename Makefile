@@ -19,11 +19,14 @@ CHROME  ?= /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 DIST    := dist
 ARCH    := darwin-arm64
 PKGNAME := safemedia_$(VERSION)_$(ARCH)
+# Windows 命令行包（仅 safemedia.exe；桌面外壳不在 Windows 分发）。
+WINARCH := windows-amd64
+WINPKGNAME := safemedia_$(VERSION)_$(WINARCH)
 # 发布标签：始终是 v 开头，VERSION 带不带 v 都能用。
 TAG     := v$(patsubst v%,%,$(VERSION))
 
 .PHONY: all build test test-l1 test-l2 test-l3 lint vet fmt clean smoke \
-        desktop desktop-icon desktop-icon-svg desktop-test desktop-run dist release
+        desktop desktop-icon desktop-icon-svg desktop-test desktop-run dist dist-windows release
 
 all: build
 
@@ -169,6 +172,42 @@ dist: desktop
 	@echo "▶ 产物：$(DIST)/$(PKGNAME).zip"
 	@shasum -a 256 $(DIST)/$(PKGNAME).zip
 	@du -h $(DIST)/$(PKGNAME).zip
+
+## Windows 命令行包（纯 Go、无 cgo，可在 macOS/Linux 交叉编译；不含桌面外壳）
+##   make dist-windows VERSION=1.0.0
+##   -> dist/safemedia_1.0.0_windows_amd64.zip（safemedia.exe + 说明.txt + LICENSE）
+dist-windows:
+	rm -rf $(DIST)/$(WINPKGNAME)
+	mkdir -p $(DIST)/$(WINPKGNAME)
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+	  -ldflags "$(LDFLAGS) -w -s" -o $(DIST)/$(WINPKGNAME)/safemedia.exe ./cmd/safemedia
+	cp LICENSE $(DIST)/$(WINPKGNAME)/LICENSE
+	printf '%s\n' \
+	  'go-safemedia $(VERSION) — windows-amd64（命令行版）' \
+	  '' \
+	  '解压即用：本目录里的 safemedia.exe 就是全部程序，无需安装、无需联网。' \
+	  '' \
+	  '快速上手（在 PowerShell 或 cmd 里执行）：' \
+	  '  1) safemedia.exe account create' \
+	  '     生成 12 词助记词并要求抄写复述；账户文件默认在 %USERPROFILE%\.safemedia\keystore.json' \
+	  '  2) safemedia.exe seal D:\Videos\a.mp4 -o D:\Vaults\a.mp4.svid' \
+	  '     也可以给目录：safemedia.exe seal D:\Videos -o D:\Vaults（递归，保留子目录）' \
+	  '  3) safemedia.exe play D:\Vaults\a.mp4.svid' \
+	  '     起 127.0.0.1 环回服务并用系统默认浏览器播放；装了 mpv 可加 --player mpv' \
+	  '     目录也行：safemedia.exe play D:\Vaults' \
+	  '' \
+	  '注意：' \
+	  '  - Windows 下请写完整路径或相对路径；cmd/PowerShell 不会把 ~ 展开后传给程序。' \
+	  '  - 明文只在内存与本机 127.0.0.1 环回里，不落盘；完全离线、无 DRM。' \
+	  '  - Windows 版只有命令行，没有桌面外壳（桌面外壳仅随 macOS/arm64 首版提供）。' \
+	  '  - LICENSE 是本源代码的许可证。' \
+	  > $(DIST)/$(WINPKGNAME)/说明.txt
+	rm -f $(DIST)/$(WINPKGNAME).zip
+	go run ./tools/zipdist $(DIST)/$(WINPKGNAME) $(DIST)/$(WINPKGNAME).zip
+	@# Go 的 archive/zip 会对非 ASCII 名自动置 bit 11；再用既有补位工具核对一遍。
+	go run ./tools/ziputf8 $(DIST)/$(WINPKGNAME).zip
+	@echo "▶ 产物：$(DIST)/$(WINPKGNAME).zip"
+	@shasum -a 256 $(DIST)/$(WINPKGNAME).zip
 
 ## 发布到 GitHub Release（需 gh 已登录；自动创建/复用 $(TAG) 标签）
 ## 发行说明：默认由 gh 生成；要手写就传 NOTES=docs/releases/v$(VERSION).md

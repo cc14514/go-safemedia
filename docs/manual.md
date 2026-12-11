@@ -80,6 +80,18 @@ safemedia version     # → go-safemedia dev（发布包显示注入的版本号
 safemedia --help
 ```
 
+### Windows（命令行发行包）
+
+Windows 首版只提供命令行，没有桌面外壳。从 Release 下载 `safemedia_<版本>_windows_amd64.zip`，解压即得 `safemedia.exe`（包内另有 `说明.txt` 与 `LICENSE`）：
+
+```bat
+safemedia.exe account create
+safemedia.exe seal D:\Videos\a.mp4 -o D:\Vaults\a.mp4.svid
+safemedia.exe play D:\Vaults\a.mp4.svid
+```
+
+`play` 会在 `127.0.0.1` 上起环回服务并调用系统默认浏览器；装了 mpv 可加 `--player mpv`。cmd/PowerShell 不会把 `~` 展开后传给程序，路径请写完整路径或相对路径。维护者可用 `make dist-windows VERSION=x.y.z` 交叉编译出这个包。
+
 ### 桌面版（macOS，首版）
 
 不想开终端就用桌面版：一个原生窗口套系统 webview，内部复用同一套引擎与目录树。首版仅支持 **macOS / Apple Silicon**，**不做签名与公证**。
@@ -157,7 +169,7 @@ make desktop-run      # 构建并直接运行（调试用）
 | `mpv` | 可选 | 只有命令行模式需要：看浏览器解不了的视频时用 `--player mpv`。**桌面版不需要 mpv**（自带解码器） |
 | Go 工具链 + Xcode 命令行工具 | 仅构建需要 | 构建桌面外壳要编译内嵌 ffmpeg（`make ffmpeg-sdk`）；运行发布包不需要 |
 
-平台支持：macOS、Linux、Windows 都能构建与运行（拉起浏览器分别用 `open` / `xdg-open` / `rundll32`）。本仓库的自动化测试在 macOS 上验证。
+平台支持：macOS、Linux、Windows 都能构建与运行（拉起浏览器分别用 `open` / `xdg-open` / `rundll32`）。自动化测试主要在 macOS 上验证；Windows 命令行发行包另有交叉编译与冒烟记录（见 `docs/releases/v1.0.0.md` 的「Windows 命令行（补充）」）。
 
 ---
 

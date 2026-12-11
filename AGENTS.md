@@ -22,13 +22,14 @@ make vet fmt smoke  # go vet ./... / gofmt -l -w . / ./bin/safemedia --help
 go test ./internal/vault -run TestSealOpen   # 跑单个包 / 单个测试
 go test -race ./internal/play/...            # 门控/锁定改动后必跑（清密钥与解密读的竞争）
 
-# 桌面外壳与分发（首版仅 macOS/arm64）
+# 桌面外壳与分发（桌面仅 macOS/arm64；另有 Windows 命令行包）
 make ffmpeg-sdk                    # 从源码构建最小 LGPL ffmpeg -> .sdk/ffmpeg（首次 3–5 分钟；.complete 存在即跳过）
 make desktop                       # 先 ffmpeg-sdk，再 wails build -s，再打图标/装 dylib/重签 -> desktop/build/bin/safemedia.app
                                    # 末步自动跑 desktop-icon：sips+iconutil 重做 .icns 并重新自签
 make desktop-icon-svg              # 只在改图标时用：由 build/appicon.svg 渲染 1024 的 appicon.png（无头 Chrome）
 make desktop-test                  # 只跑外壳相关单测，不需要 wails CLI
 make dist VERSION=1.0.0            # -> dist/safemedia_<ver>_darwin-arm64.zip（.app + CLI + 说明.txt）
+make dist-windows VERSION=1.0.0    # -> dist/safemedia_<ver>_windows_amd64.zip（仅 CLI，纯 Go 交叉编译）
 make release VERSION=1.0.0         # gh release create/upload（需 gh 已登录）
 
 # L3 真实样本（fetch-samples.sh 需联网下载 4 个样本）
@@ -53,6 +54,7 @@ desktop/media/       ffmpeg cgo 封装：demux+decode、自定义 AVIO（io.Read
 desktop/player/      原生播放会话：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
 tools/ffmpeg-sdk/    build.sh（源码构建最小 LGPL ffmpeg，固定 URL+sha256+断言，并生成 许可/）、bundle.sh（dylib 进 .app、改 @rpath、重签）
 tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
+tools/zipdist/       把发行目录打成 zip（保留顶层目录；Go archive/zip 自动置 UTF-8 标志）
                      frontend/dist/index.html（引导页，**源码**，别被忽略）+ build/appicon.svg+png（应用图标源，**源码**）
                      build/bin|darwin|windows|icon.iconset 是构建输出（.gitignore 只忽略这些）
 tests/integration/   L2 黑盒/灰盒（进程内执行 CLI；desktop_flow_test.go 覆盖外壳链路）
@@ -117,7 +119,7 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 
 13. **原生播放的两路要各自推进**：解码循环里曾写「视频没被 renderer 接受就 `continue`」，结果音频喂不进去、系统时钟（由音频设备驱动）走成 0.2 倍速、画面跟着慢。两路都要先尝试，只有都腾不出空间才等；`pendingVideo/pendingAudio` 与 `Seek` 共享，读写都要持锁。
 14. **AppKit 只能在同一个线程上访问**：测试里用 `TestMain` + `runtime.LockOSThread()` 固定线程、只在那里开/关窗口；`runMode:beforeDate:` **一有输入就立刻返回**，不会等满毫秒，所以「pump N 毫秒」必须按真实时间循环驱动，否则测试的等待时间全是假的。
-15. **`ditto -c -k` 不置 zip 的 UTF-8 标志位**：文件名里的 UTF-8 字节原样写入，macOS 归档实用工具显示正常，但 `unzip` 按 CP437 解 → `许?/`、`说??.txt`。`make dist` 末尾必须跑 `go run ./tools/ziputf8 <zip>`；`tests/e2e/dist_zip_test.go` 钉住产物里非 ASCII 名字都带 bit 11。
+15. **`ditto -c -k` 不置 zip 的 UTF-8 标志位**：文件名里的 UTF-8 字节原样写入，macOS 归档实用工具显示正常，但 `unzip` 按 CP437 解 → `许?/`、`说??.txt`。`make dist` 末尾必须跑 `go run ./tools/ziputf8 <zip>`；`tests/e2e/dist_zip_test.go` 钉住产物里非 ASCII 名字都带 bit 11。Windows 包由 `tools/zipdist` 直接写 zip（Go 自动置 bit 11、条目分隔符固定 `/`），仍跑一遍 `ziputf8` 核对，别改用 `Compress-Archive`（Windows PowerShell 会写反斜杠分隔符）。
 16. **shell 里 `$VAR` 后面紧跟中文标点会被当成变量名的一部分**：`echo "${SDK}（…）"` 里的全角括号让 sh 把变量名解析成 `SDK（`，`set -u` 下直接 `unbound variable`——而且只在「跳过构建」那条分支才会踩到（缓存在时那段代码不执行）。变量后接非 ASCII 时一律写 `${VAR}`。
 17. **mpv 不能作为本项目依赖**：≥0.37 的 `meson.build` 里 `dependency('libplacebo')`/`dependency('libass')` 是裸依赖（无 `required:` 开关），`meson.options` 也没有关掉它们的选项 → 必然连带 libplacebo/vulkan + libass/freetype。要 demux+decode 就直接用 ffmpeg（见 ADR 0003）。
 
@@ -134,7 +136,7 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - **封存不覆盖已存在的密档**：`vault.SealOptions{Overwrite:false}` 用 `O_EXCL` 在写第一个字节之前判定（`ErrTargetExists`）；CLI 仍走 `SealFileWithProgress`（默认覆盖，语义不变）。取消/失败清理半成品（其中不含明文）。
 - **创建账户的助记词只出现一次**：`Create` 生成账户 → 助记词只在内存 challenge 里（`putChallenge`）→ 复述抽查通过后才 `ConfirmCreate` 写盘；助记词**从不预写盘**（cli 也是这个顺序），`CancelCreate` 丢弃。抽查失败可重抄，口令与助记词不回显到页面。账户管理页响应头同样 `no-store`，webview 不留缓存。
 - **库根在页面里可换**（US7）：索引页 → `/library` 目录选择页（逐级浏览 + 每目录直含密档数）→ `POST /library` → `SetRoot` 规范路径、重扫、原子替换 root/tree/byID/order（`id` 重新分配）→ 回调 `LibraryOptions.OnLibraryChange`（外壳写 `desktop.json` 并保留 account 字段；CLI 不传该回调，选择只对本次会话有效）。非法路径**不改动任何状态**、在页面内显示中文原因；`~` 会展开、相对路径规范为绝对路径。锁定态一律回登录页（不枚举本机目录）。
-- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。首版仅 macOS/arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。
+- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。桌面首版仅 macOS/arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。Windows 另有 `make dist-windows`：纯 Go 交叉编译出 `safemedia.exe` + `说明.txt` + `LICENSE` 的 zip，**不含桌面外壳**。
 - **明文红线在 webview 缓存上已验证**：WKWebView 用持久化数据仓库（`~/Library/Caches/<bundle-id>/WebKit`、`~/Library/WebKit/<bundle-id>`），但它尊重 `Cache-Control: no-store`——对照实验（可缓存对照有残留、引擎 `no-store` 响应与真实 mp4 流零残留）见 `tests/e2e/REPORT.md` 的 002 段。**改播放页/媒体响应头时不得去掉 `no-store`。**
 
 ## 本机环境（opencode 网关）
@@ -148,6 +150,6 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 ## 交付门禁
 
 - `make test`（L1+L2）全绿；`make test-l3` 生成 `tests/e2e/REPORT.md` 且**全 PASS**（优先带真实样本跑）。
-- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`（Windows/签名公证不在首版范围）。
+- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`；Windows 命令行包用 `make dist-windows VERSION=x.y.z`（Windows 桌面外壳与签名公证不在首版范围）。
 - 用户可见行为/命令/退出码变化 → 同步更新 `docs/manual.md`。
 - 新缺陷 → 记录根因/影响范围/修复文件，**回流本文件「易错点」**；构建/测试/结构/约定变化 → 同步本文件与 `specs/001/*.md`。

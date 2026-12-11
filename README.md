@@ -25,6 +25,8 @@ go build -o bin/safemedia ./cmd/safemedia     # 需要 Go 1.26+（见 go.mod）
 make build
 ```
 
+**Windows（命令行）**：下载 `safemedia_<版本>_windows_amd64.zip`，解压得到 `safemedia.exe`（仅命令行，无桌面外壳）。
+
 📖 **完整使用手册见 [`docs/manual.md`](docs/manual.md)**（安装、命令详解、备份与恢复、兼容性、故障排查、FAQ）。
 
 ## 快速开始
@@ -60,7 +62,7 @@ safemedia play ~/vaults/clip.svid --player mpv      # 交给 mpv（HEVC 等）
    xattr -dr com.apple.quarantine /path/to/safemedia.app
    ```
 
-   然后重新双击即可。（首版不做签名与公证，仅 Apple Silicon。**Intel Mac / Windows / Linux 请从源码构建**——命令行是纯 Go、无 cgo，可直接交叉编译，见下。）
+   然后重新双击即可。（首版不做签名与公证，仅 Apple Silicon。**Intel Mac / Linux 请从源码构建**；**Windows 用 `safemedia_<版本>_windows_amd64.zip`**（仅命令行）——命令行是纯 Go、无 cgo，可直接交叉编译，见下。）
 
 **从源码构建**（桌面外壳需要 `wails` CLI 与 Xcode 命令行工具，不需要 Node）：
 
@@ -99,6 +101,7 @@ CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o safemedia-linux ./cmd/safeme
 
 ```sh
 make dist VERSION=1.0.0      # -> dist/safemedia_1.0.0_darwin-arm64.zip（.app + CLI）
+make dist-windows VERSION=1.0.0   # -> dist/safemedia_1.0.0_windows_amd64.zip（仅 CLI）
 make release VERSION=1.0.0   # 上传到 GitHub Release（需 gh 已登录）
 ```
 
