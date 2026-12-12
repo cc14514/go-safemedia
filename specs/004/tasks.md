@@ -50,25 +50,25 @@
 - [x] T4.2 **测试先行**：`Close` 顺序（先停解码 → 停音频 → 销毁窗口 → 释放解码器）；并发 `-race`
 - [x] T4.3 解码/显示双线程；最多 3 个 1080p 帧缓冲；不每帧分配
 - [x] T4.4 GDI `StretchDIBits`（BGRA、top-down、letterbox）
-- [ ] T4.5 1080p 30 fps 不掉帧；切档/锁定/关窗无残留
+- [x] T4.5 1080p 30 fps 不掉帧；切档/锁定/关窗无残留
 
 ## M5 音频与同步（waveOut）
 
-- [ ] T5.1 **测试先行**：waveOut 队列状态机（空闲/已写/完成/复位）；暂停/恢复
-- [ ] T5.2 **测试先行**：音频主时钟单调、seek 重锚、无音轨回退 QPC
-- [ ] T5.3 **测试先行**：软件音量不调用 `waveOutSetVolume`；48 kHz/2ch/S16LE 格式断言
-- [ ] T5.4 实现 waveOut 4×20 ms 队列；轮询 `WHDR_DONE`；`waveOutReset` 路径
-- [ ] T5.5 音画同步：`masterTime` 调度视频，偏差 >100 ms 丢帧；两路互不饿死
+- [x] T5.1 **测试先行**：waveOut 队列状态机（空闲/已写/完成/复位）；暂停/恢复
+- [x] T5.2 **测试先行**：音频主时钟单调、seek 重锚、无音轨回退 QPC
+- [x] T5.3 **测试先行**：软件音量不调用 `waveOutSetVolume`；48 kHz/2ch/S16LE 格式断言
+- [x] T5.4 实现 waveOut 4×20 ms 队列；轮询 `WHDR_DONE`；`waveOutReset` 路径
+- [x] T5.5 音画同步：`masterTime` 调度视频，偏差 >100 ms 丢帧；两路互不饿死
 - [ ] T5.6 10 分钟漂移测试；拔设备/打开失败给中文原因
 
 ## M6 引擎接线与 macOS 回归
 
-- [ ] T6.1 **测试先行**：`SetFrame` 接收 CSS 坐标；`/player/rect` 不再在前端翻转
-- [ ] T6.2 **测试先行**：macOS 后端等价翻转；现有 `native_test.go` 全绿
-- [ ] T6.3 `desktop/native_windows.go` 注入；非 Windows stub 保留
-- [ ] T6.4 `desktop/main.go` 设置 `WindowClassName`；启动自检 `media.Version()`
-- [ ] T6.5 原生不可用的回退与中文错误；mp4/webm 仍可 `<video>`
-- [ ] T6.6 `go test -race ./internal/play/...` + 全量 L1/L2
+- [x] T6.1 **测试先行**：`SetFrame` 接收 CSS 坐标；`/player/rect` 不再在前端翻转
+- [x] T6.2 **测试先行**：macOS 后端等价翻转；现有 `native_test.go` 全绿
+- [x] T6.3 `desktop/native_windows.go` 注入；非 Windows stub 保留
+- [x] T6.4 `desktop/main.go` 设置 `WindowClassName`；启动自检 `media.Version()`
+- [x] T6.5 原生不可用的回退与中文错误；mp4/webm 仍可 `<video>`
+- [x] T6.6 `go test -race ./internal/play/...` + 全量 L1/L2
 
 ## M7 打包与分发
 

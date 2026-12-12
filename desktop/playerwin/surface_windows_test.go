@@ -254,3 +254,34 @@ func TestSurfaceDPI(t *testing.T) {
 	}
 	t.Logf("当前显示器 DPI=%d（%.0f%%）", dpi, float64(dpi)/96*100)
 }
+
+// T6.1 / T6.2：引擎给的是 CSS 左上原点坐标，Windows 直接按 DPI 缩放定位，
+// 绝不能出现 Cocoa 的 y' = vh - y - h 翻转（y=0 必须贴客户区顶部）。
+func TestSetFrameKeepsCSSTopLeftOrigin(t *testing.T) {
+	host := startTestHost(t, 900, 700)
+	p, err := New(host.hwnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	want := ScaleCSS(10, 0, 320, 180, p.surface.DPI())
+	p.SetFrame(10, 0, 320, 180, 700)
+	got, ok := p.surface.Frame()
+	if !ok {
+		t.Fatal("取不到子窗口矩形")
+	}
+	if got != want {
+		t.Fatalf("y=0 的矩形 = %+v，期望 %+v", got, want)
+	}
+	if got.Y != 0 {
+		t.Fatalf("y=0 应贴顶部（Windows 不翻转），实际 Y=%d", got.Y)
+	}
+
+	want2 := ScaleCSS(10, 100, 320, 180, p.surface.DPI())
+	p.SetFrame(10, 100, 320, 180, 700)
+	got2, _ := p.surface.Frame()
+	if got2 != want2 {
+		t.Fatalf("y=100 的矩形 = %+v，期望 %+v", got2, want2)
+	}
+}

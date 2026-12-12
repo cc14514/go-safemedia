@@ -55,6 +55,12 @@ type nativeSession struct {
 // Seekable 透传导航能力：没有索引的容器（如无 Cues 的 mkv）不能拖动进度。
 func (s nativeSession) Seekable() bool { return s.Player.Seekable() }
 
+// SetFrame 把引擎给的 CSS 视口坐标（左上原点）换成 Cocoa 的左下原点。
+// 这是 003 行为唯一的换算点，Windows 后端不再经过这里（004 / §3.5）。
+func (s nativeSession) SetFrame(x, y, w, h, vh float64) {
+	s.Player.SetFrame(x, vh-y-h, w, h)
+}
+
 func (s nativeSession) Seek(sec float64) error {
 	return translatePlayerError(s.Player.Seek(sec))
 }

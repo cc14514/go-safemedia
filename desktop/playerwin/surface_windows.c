@@ -102,6 +102,27 @@ int smwin_client_size(uintptr_t hwnd, int *w, int *h) {
 	return 1;
 }
 
+int smwin_frame(uintptr_t hwnd, int *x, int *y, int *w, int *h) {
+	HWND hw = (HWND)hwnd;
+	RECT r;
+	if (!hw || !GetWindowRect(hw, &r)) return 0;
+	HWND parent = GetParent(hw);
+	POINT tl, br;
+	tl.x = r.left;
+	tl.y = r.top;
+	br.x = r.right;
+	br.y = r.bottom;
+	if (parent) {
+		MapWindowPoints(HWND_DESKTOP, parent, &tl, 1);
+		MapWindowPoints(HWND_DESKTOP, parent, &br, 1);
+	}
+	*x = tl.x;
+	*y = tl.y;
+	*w = br.x - tl.x;
+	*h = br.y - tl.y;
+	return 1;
+}
+
 int smwin_draw(uintptr_t hwnd, const uint8_t *bgra, int w, int h, int stride, int dx, int dy, int dw, int dh) {
 	if (!hwnd || !bgra || w <= 0 || h <= 0) return 0;
 	HWND hw = (HWND)hwnd;

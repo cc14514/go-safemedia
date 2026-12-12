@@ -56,6 +56,8 @@ desktop/playerwin/   Windows 原生播放面（windows+cgo，specs/004）：Win3
 tools/ffmpeg-sdk/    build.sh / bundle.sh（macOS：源码构建最小 LGPL ffmpeg 到 .sdk/ffmpeg，dylib 进 .app、改 @rpath、重签）；build-windows.ps1 / bundle-windows.ps1 / win-common.ps1（Windows：w64devkit 2.12.0 + NASM 2.16.03 构建到 .sdk/ffmpeg-win）
 tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
 tools/zipdist/       把发行目录打成 zip（保留顶层目录；Go archive/zip 自动置 UTF-8 标志）
+tools/wine2e/        Windows 端到端夹具（windows+cgo）：真 Wails 窗口里登录→播放 mkv/avi/flv→暂停/seek/音量→锁定→关窗，截图与日志写 %TEMP%，不入库
+tools/winsoak/       Windows 音频主时钟实跑（windows+cgo）：屏幕外窗口连续播 600 s，记录帧数与「媒体时间 vs 墙钟」漂移，日志写 %TEMP%
                      frontend/dist/index.html（引导页，**源码**，别被忽略）+ build/appicon.svg+png（应用图标源，**源码**）
                      build/bin|darwin|windows|icon.iconset 是构建输出（.gitignore 只忽略这些）
 tests/integration/   L2 黑盒/灰盒（进程内执行 CLI；desktop_flow_test.go 覆盖外壳链路）
@@ -86,11 +88,12 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 
 ## 原生播放面（`desktop/player` + `desktop/media`，specs/003）
 
-- **平台边界**：`desktop/media`、`desktop/player`、`desktop/playertest` 与 `desktop/native.go` 全部带 `//go:build darwin`。非 darwin 的 `desktop/native_stub.go` 返回 nil，引擎按既有逻辑走浏览器 `<video>`；`internal/` 仍然零桌面依赖。新增任何 import AppKit/ffmpeg 的文件都必须带 darwin tag。
+- **平台边界**：`desktop/media` 的 cgo 链接参数按平台分开（`link_darwin` / `link_windows`），`desktop/player`、`desktop/playertest` 与 `desktop/native.go` 仍是 `//go:build darwin`；Windows 侧是 `desktop/playerwin`（windows+cgo）与 `desktop/native_windows.go`，纯 Go 构建由 `desktop/native_windows_nocgo.go` 回退 nil，其它平台（如 Linux）由 `desktop/native_stub.go` 回退 nil，引擎按既有逻辑走浏览器 `<video>`；`internal/` 仍然零桌面依赖。新增任何 import AppKit/ffmpeg 的文件都必须带对应平台 tag。
 
 - **链路**：`.svid` → `vault.Reader` → `io.ReaderAt` → ffmpeg 自定义 AVIO → 解码帧（内存）→ `AVSampleBufferDisplayLayer`；音频 → `AVSampleBufferAudioRenderer`；两者挂同一个 `AVSampleBufferRenderSynchronizer`（系统负责音画同步）。**明文不落盘、不经环回**：页面里没有任何媒体 URL。
 - **接口边界**：`internal/play/native.go` 只定义 `NativePlayer`/`NativeSession`；实现（`desktop/native.go` → `desktop/player`）由外壳注入 `LibraryOptions.Native` / `Options.Native`。CLI 不注入 → 仍走浏览器 `<video>` + `/media/<token>`。
-- **控制接口**（`/player/*`，全部要求已解锁，锁定态 **403**，不回登录页 HTML）：`state` / `play` / `pause` / `volume?v=` / `seek?t=` / `rect`（JSON `{x,y,w,h,vh}`，引擎做 CSS 左上 → Cocoa 左下翻转 `y' = vh - y - h`）/ `close`；打开会话是 `POST /play/open {"id":…}`。
+- **控制接口**（`/player/*`，全部要求已解锁，锁定态 **403**，不回登录页 HTML）：`state` / `play` / `pause` / `volume?v=` / `seek?t=` / `rect`（JSON `{x,y,w,h,vh}`）/ `close`；打开会话是 `POST /play/open {"id":…}`。**坐标语义在 004 拆到后端**：引擎只转交 CSS 左上原点坐标 + vh；macOS 后端做 `y' = vh - y - h` 翻转（003 行为逐字不变），Windows 后端不翻转、只按父窗口 DPI 缩放。
+- **Windows 音频与主时钟**（004 / M5）：`desktop/playerwin` 的 waveOut 队列 4×20 ms（48 kHz/2ch/S16LE，swresample 输出格式），以 `waveOutGetPosition` 换算的播放位置当主时钟驱动视频调度；没有音轨或设备打不开时退回 QPC 并给出中文原因（静音继续）。音量是软件增益，不碰系统音量；暂停停设备、seek/换片 `waveOutReset` 重锚，关会话时先停声再等解码线程退出。
 - **seek 两段式**：打开时 `media.ProbeSeekableFile` 预判（一次性解码器，不影响播放会话）；运行中返回 `ErrNoIndex` 就把 `nativeSeekable` 置 false 并让页面禁用进度条。**不可跳转时绝不调用底层 Seek**——失败会让解封装器进坏状态，连顺序播放都受影响。
 - **会话释放**：`/player/close`、锁定、窗口关闭都要 `Close()`；`Player.Close` 必须先叫停解码循环并 `<-loopDone`，**再**释放解码器与视图。顺序反了就是 use-after-free（真崩过：SIGSEGV in ffmpeg）。
 - **工具链**：`make ffmpeg-sdk`（`tools/ffmpeg-sdk/build.sh`）从源码构建最小 LGPL ffmpeg 到 `.sdk/ffmpeg`；`bundle.sh` 把 5 个 dylib 装进 `.app/Contents/Frameworks`、`install_name` 改 `@rpath`、只留 `@executable_path/../Frameworks`，改完 Mach-O **必须重签**。`dist` 有 **60MB 体积门禁**，随包放 `许可/`（LGPL 全文 + 源码获取方式，由 build.sh 生成），末尾用 `tools/ziputf8` 给中文文件名补 UTF-8 标志位。`bundle.sh` 还负责把 `Info.plist` 的版本号对齐 `$(VERSION)`、把 Wails 硬编码的 `CFBundleIdentifier`（`com.wails.<name>`）改成 `com.cc14514.safemedia`、填版权（bundle id 决定 webview 数据目录路径）。`make desktop-selftest`（`SAFEMEDIA_SELFTEST=1`）跑**包内**可执行文件，验证 dyld 真能从 `@rpath` 加载 5 个 dylib —— 这是「包能跑」唯一能自动化的那层，`dist` 已把它设为前置。
@@ -128,6 +131,10 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 18. **mingw 下 ffmpeg 必须 `make V=1`**：静默规则把 `@printf …` 拼进 CC（`common.mak`），define 展开后的行首空格让 GNU Make 不认 `@` 前缀，sh 把 `@printf` 当命令名 → 首次冷构建必失败。`build-windows.ps1` 已固定 `make -j V=1`。
 19. **PowerShell 5.1 按 ANSI 读 `.ps1`，含中文的脚本必须 UTF-8 带 BOM**：`apply_patch` 改写后 BOM 可能丢失，改完要复查（`[IO.File]::ReadAllBytes($p)[0..2]`）；测试读脚本时 `TrimPrefix "\ufeff"`。同理 PS 5.1 的 `*>` 把原生命令输出写成 UTF-16LE，要进产物的日志用 `| Out-String` + `Set-Content -Encoding UTF8`。
 20. **GDI 显示层的帧缓冲是「所有权转移」而非共享**：`frameRing.nextDue` 弹出的帧归窗口线程，`surface.present` 换下来的旧帧必须 `recycle` 回池；隐藏/关闭时 `present` 原样返回入参，也要回收——否则 4 个缓冲耗尽后解码线程永远等空间（曾因槽位仍被解码器复用而触发真实数据竞争）。`go test -race ./desktop/playerwin` 钉住这条。
+21. **waveOut 的播放位置只算「已播完」的字节**：`waveOutGetPosition(TIME_BYTES)` 在 4 块缓冲写满、刚提交完时返回 0，要等驱动真的播出去才涨；拿写指针或积压字节数当初钟会让画面提前 200 ms。时钟锚点应当是 `waveOutGetPosition` 换算的秒数（音频线程单调递增，暂停时停住，reset 时清 0 重锚）。另一个坑：交给驱动的缓冲必须用 C 侧 `calloc` 分配（`GoBytes`/Go 内存会被 GC 移动或复用），音量用软件增益乘样本，`waveOutSetVolume` 在不同设备/格式下不可靠。
+22. **flv 的 `av_seek_frame` 会「成功」地回到开头**：flv 无索引，seek 不报错但下一包 pts=0，`ProbeSeekableFile` 的一次性解码器会把它当成可跳。别为这个改 `Decoder.Seek`（会改 macOS 行为），引擎侧对 flv 的 seek 只能靠容器白名单或后续加的真索引判断；E2E 的 seek 验收只用 avi。
+23. **引擎从不调 `SetHidden`，原生播放面必须默认可视**：`/player/rect` 只做定位，不负责显隐；Windows 子窗口构造函数里若先 `SetVisible(false)`，真窗口里永远不出画（M4 的遗留 bug，测试用离屏截图看不出来，真 Wails 窗口才暴露）。构造时保持可见（0×0 或屏幕外定位都不会闪）。
+24. **seek 之后立刻开声会把 waveOut 饿死约 200 ms**：`av_seek_frame` 后解码器要重新读包，先到的常常是视频关键帧，音频队列在 80 ms 设备缓冲之外没有余量。实测 flv 每次 seek 丢 ~0.20 s、avi ~0.04 s（探针在 position=0.000 处记录设备空转）；连续播放本身不漂移（60 s 真实设备静音喂数据速率 0.9997、零空转）。试过「攒够 160 ms 再写第一块」——会与视频帧环互锁：解码线程等环空、时钟等音频、音频等解码，画面位置永远停在 0。要修就在解码侧预取（seek 时先喂音频、视频帧暂存或丢弃），别在 `tick` 里推迟首写。
 
 ## 桌面外壳（`desktop/`，specs/002）
 

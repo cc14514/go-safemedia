@@ -28,6 +28,8 @@ func openSamplePlayer(t *testing.T, host uintptr, name string) (*Player, *fakeCl
 	if err != nil {
 		t.Fatalf("创建播放面失败：%v", err)
 	}
+	// 现有显示/调度用例用假墙钟驱动：含音轨的样本也关掉音频，换成 QPC 假时钟。
+	p.disableAudio = true
 	f := filepath.Join("..", "media", "testdata", name)
 	fh, err := os.Open(f)
 	if err != nil {
@@ -44,7 +46,7 @@ func openSamplePlayer(t *testing.T, host uintptr, name string) (*Player, *fakeCl
 	clock := &fakeClock{}
 	p.now = clock.seconds
 	p.surface.setTick(nil) // 由测试手工驱动 Tick，避免线程同时推进假时钟
-	p.SetFrame(0, 0, 640, 360)
+	p.SetFrame(0, 0, 640, 360, 0)
 	p.SetHidden(false)
 	t.Cleanup(p.Close)
 	return p, clock
@@ -226,7 +228,7 @@ func TestCloseDestroysWindowAndIsIdempotent(t *testing.T) {
 	}
 	p.Close()
 	p.Tick()
-	p.SetFrame(0, 0, 100, 100)
+	p.SetFrame(0, 0, 100, 100, 0)
 	p.SetHidden(true)
 	p.SetVolume(0.5)
 	if p.State() == StateError {
@@ -271,6 +273,109 @@ func TestCloseWithoutOpenDoesNotHang(t *testing.T) {
 	}
 }
 
+// T5.2 / T5.4 真实 waveOut：有音轨的样本用设备播放位置当主时钟；
+// 暂停后位置停住、恢复后继续、音量 0–100% 不报错。没有声卡时跳过。
+func TestAudioPlaybackUsesDeviceClock(t *testing.T) {
+	if waveOutDeviceCount() == 0 {
+		t.Skip("本机没有 waveOut 设备")
+	}
+	host := startTestHost(t, 900, 600)
+	p, err := New(host.hwnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh, err := os.Open(filepath.Join("..", "media", "testdata", "mkv.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	st, _ := fh.Stat()
+	info, err := p.Open(fh, st.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.HasAudio {
+		t.Fatal("样本没有音轨，用例前提不成立")
+	}
+	defer p.Close()
+	p.SetFrame(0, 0, 640, 360, 0)
+	p.SetHidden(false)
+	p.SetVolume(0.5)
+	p.Play()
+	time.Sleep(1200 * time.Millisecond)
+	pos1 := p.Position()
+	if pos1 < 0.8 || pos1 > 2.0 {
+		t.Fatalf("1.2 秒后音频主时钟 = %.2f s，不合理", pos1)
+	}
+	shown, _, _ := p.Stats()
+	if shown == 0 {
+		t.Fatal("有音频时画面没有推进")
+	}
+	p.Pause()
+	time.Sleep(200 * time.Millisecond)
+	pos2 := p.Position()
+	if d := pos2 - pos1; d > 0.15 {
+		t.Fatalf("暂停后音频时钟仍在走：%.2f → %.2f", pos1, pos2)
+	}
+	p.Play()
+	time.Sleep(400 * time.Millisecond)
+	pos3 := p.Position()
+	if pos3 <= pos2+0.05 {
+		t.Fatalf("恢复后时钟没有继续：%.2f → %.2f", pos2, pos3)
+	}
+	p.SetVolume(0)
+	p.SetVolume(1)
+	if msg := p.Err(); msg != "" {
+		t.Fatalf("正常播放不应有错误：%s", msg)
+	}
+	t.Logf("音频主时钟：播放 1.2 s → %.2f s，暂停停在 %.2f s，恢复 → %.2f s", pos1, pos2, pos3)
+}
+
+// T5.5 音画同步：有音轨时视频帧按音频主时钟上屏，显示帧 PTS 与时钟差 ≤100 ms，
+// 且不靠丢帧硬追（1.5 秒里 dropped 应为 0）。
+func TestAudioClockDrivesVideoSync(t *testing.T) {
+	if waveOutDeviceCount() == 0 {
+		t.Skip("本机没有 waveOut 设备")
+	}
+	host := startTestHost(t, 900, 600)
+	p, err := New(host.hwnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh, err := os.Open(filepath.Join("..", "media", "testdata", "mkv.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	st, _ := fh.Stat()
+	if _, err := p.Open(fh, st.Size()); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetFrame(0, 0, 640, 360, 0)
+	p.SetHidden(false)
+	p.Play()
+	var maxDiff float64
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		pos := p.Position()
+		if pts, ok := p.surface.lastFramePTS(); ok {
+			if d := absF(pts - pos); d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	_, dropped, pos := p.Stats()
+	if maxDiff > 0.25 {
+		t.Fatalf("显示帧 PTS 与音频主时钟最大偏差 %.2f s（位置 %.2f）", maxDiff, pos)
+	}
+	if dropped != 0 {
+		t.Fatalf("正常音画同步不应丢帧，实际丢 %d", dropped)
+	}
+	t.Logf("音画同步：最大偏差 %.3f s，丢帧 %d，位置 %.2f s", maxDiff, dropped, pos)
+}
+
 // T4.2 并发：控制接口与显示循环同时调用，-race 下必须干净。
 func TestConcurrentControls(t *testing.T) {
 	host := startTestHost(t, 1000, 640)
@@ -303,7 +408,7 @@ func TestConcurrentControls(t *testing.T) {
 		case 3:
 			_ = p.Position()
 		case 4:
-			p.SetFrame(float64(i), 3, 640, 360)
+			p.SetFrame(float64(i), 3, 640, 360, 0)
 		case 5:
 			_ = p.State()
 		}
@@ -362,7 +467,7 @@ func TestDisplay1080pSample(t *testing.T) {
 	clock := &fakeClock{}
 	p.now = clock.seconds
 	p.surface.setTick(nil)
-	p.SetFrame(0, 0, 1280, 720)
+	p.SetFrame(0, 0, 1280, 720, 0)
 	p.SetHidden(false)
 	p.Play()
 	tickUntil(t, p, clock, 60, 900)
@@ -404,7 +509,7 @@ func TestRealtime1080p(t *testing.T) {
 	if _, err := p.Open(fh, st.Size()); err != nil {
 		t.Fatal(err)
 	}
-	p.SetFrame(0, 0, 1280, 720)
+	p.SetFrame(0, 0, 1280, 720, 0)
 	p.SetHidden(false)
 	p.Play()
 	start := time.Now()

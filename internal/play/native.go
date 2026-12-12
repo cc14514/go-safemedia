@@ -27,7 +27,10 @@ type NativeSession interface {
 	// Seekable 表示这个文件能否拖动进度（没有索引的容器不能，打开后即可问）。
 	Seekable() bool
 	Err() string
-	SetFrame(x, y, w, h float64)
+	// SetFrame 接收**CSS 视口坐标**（左上原点、逻辑像素，vh = CSS 视口高度）。
+	// 坐标语义由各后端自己换算：macOS 在实现里做 Cocoa 的 y 翻转，Windows 直接用
+	// 左上原点并乘 DPI（004 / §3.5）。引擎不做平台相关的翻转。
+	SetFrame(x, y, w, h, vh float64)
 	SetHidden(hidden bool)
 	Close()
 }
@@ -150,8 +153,8 @@ func (c *core) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sess, _ := c.currentNative(); sess != nil {
-			// CSS 坐标原点在左上，Cocoa 在左下。
-			sess.SetFrame(body.X, body.VH-body.Y-body.H, body.W, body.H)
+			// 原样转交 CSS 坐标（左上原点）；翻转只发生在 macOS 后端（004 / T6.1）。
+			sess.SetFrame(body.X, body.Y, body.W, body.H, body.VH)
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return

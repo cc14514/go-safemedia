@@ -23,6 +23,9 @@ unsigned int smwin_dpi(uintptr_t hwnd);
 
 int smwin_client_size(uintptr_t hwnd, int *w, int *h);
 
+// 子窗口在父窗口客户区里的矩形（像素），供几何测试断言「不翻转」。
+int smwin_frame(uintptr_t hwnd, int *x, int *y, int *w, int *h);
+
 // 画一帧到 dst 矩形（已由 Go 侧算好 letterbox），dst 之外填黑。
 int smwin_draw(uintptr_t hwnd, const uint8_t *bgra, int w, int h, int stride, int dx, int dy, int dw, int dh);
 

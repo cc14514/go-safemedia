@@ -174,6 +174,11 @@ func main() {
 	app := &App{}
 	title := "go-safemedia"
 	boot := bootInfo{Version: version.String(), Title: title}
+	// 原生播放自检（T6.4）：Windows 上打印内嵌 ffmpeg 版本，确认 DLL 能加载；
+	// 其它平台没有原生播放面，返回空串。
+	if v := nativeVersion(); v != "" {
+		fmt.Fprintf(os.Stderr, "[safemedia] 原生播放：%s\n", v)
+	}
 
 	home, err := homeDir()
 	switch {
@@ -194,7 +199,7 @@ func main() {
 		}
 	}
 
-	if err := wails.Run(&options.App{
+	opts := &options.App{
 		Title:     title,
 		Width:     1180,
 		Height:    760,
@@ -216,7 +221,9 @@ func main() {
 			DisableWebViewDrop: true,
 		},
 		Bind: []interface{}{app},
-	}); err != nil {
+	}
+	applyWindowsOptions(opts)
+	if err := wails.Run(opts); err != nil {
 		app.shutdown(context.Background())
 		fmt.Fprintln(os.Stderr, "桌面外壳启动失败:", err)
 		os.Exit(1)

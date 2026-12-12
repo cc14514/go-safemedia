@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
@@ -30,12 +31,19 @@ type seekReq struct {
 	done chan error
 }
 
-// Player 是一次 Windows 原生播放会话：Win32 子窗口 + GDI 出帧 + QPC 时钟。
-// M4 不含音频（M5）；所有导出方法都可被 HTTP handler 并发调用。
+// Player 是一次 Windows 原生播放会话：Win32 子窗口 + GDI 出帧 + 主时钟。
+// 有音轨时用 waveOut 的播放位置当主时钟，没有音轨（或设备不可用）时退回 QPC；
+// 所有导出方法都可被 HTTP handler 并发调用。
 type Player struct {
 	surface *surface
 	dec     *media.Decoder
 	ring    *frameRing
+	// audio 是 waveOut 队列与音频主时钟（M5）；没有音轨或设备打不开时为 nil。
+	audio *audioSink
+	// disableAudio 只给测试用：让含音轨的样本也走 QPC 假时钟，保持确定性。
+	disableAudio bool
+	// newAudio 可被测试替换，用来覆盖「设备打不开」的降级路径；生产用 waveOut。
+	newAudio func() (audioOut, error)
 
 	// now 是墙钟（秒）。测试注入假时钟来驱动帧调度。
 	now func() float64
@@ -55,6 +63,11 @@ type Player struct {
 	duration float64
 	shown    int64
 	dropped  int64
+	// audioErr 是「设备打不开」的中文原因：视频继续静音播放，页面通过 Err()
+	// 显示原因（AC5.2 / T5.6）。
+	audioErr error
+	// audioFallback 表示音频已播完、主时钟已切回 QPC 并从音频末尾续上。
+	audioFallback bool
 	// started 表示解码线程已经启动（Open 成功后才为真）。Close 只能对已启动的
 	// 线程等 loopDone；没 Open 过就 Close 时等它会永久阻塞。
 	started bool
@@ -72,6 +85,7 @@ func New(parent uintptr) (*Player, error) {
 	p := &Player{
 		surface:  s,
 		now:      func() float64 { return float64(qpcNow()) },
+		newAudio: func() (audioOut, error) { return openWaveOut(audioBuffers, audioBufBytes) },
 		seekCh:   make(chan seekReq, 1),
 		done:     make(chan struct{}),
 		state:    StatePaused,
@@ -80,7 +94,9 @@ func New(parent uintptr) (*Player, error) {
 	}
 	p.ring = newFrameRing(frameSlots)
 	s.setTick(p.Tick)
-	s.SetVisible(false)
+	// 默认可见：引擎页面只上报 /player/rect，从不调用 SetHidden（与 macOS 视图一致）；
+	// 拿到真实矩形前尺寸是 0×0，所以不会闪一块黑。
+	s.SetVisible(true)
 	return p, nil
 }
 
@@ -98,15 +114,31 @@ func (p *Player) Open(r io.ReaderAt, size int64) (media.Info, error) {
 	// 打开时把「能不能拖进度」问清楚；探测用一次性解码器，不扰动播放中的这个。
 	seekable := media.ProbeSeekableFile(r, size)
 	info := dec.Info()
+	var sink *audioSink
+	var audioErr error
+	if info.HasAudio && !p.disableAudio {
+		dev, aerr := p.newAudio()
+		if aerr != nil {
+			audioErr = fmt.Errorf("音频设备不可用，已改为静音播放：%w", aerr)
+			fmt.Fprintf(os.Stderr, "[playerwin] %s\n", audioErr)
+		} else {
+			sink = newAudioSink(dev)
+		}
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		if sink != nil {
+			sink.close()
+		}
 		dec.Close()
 		return media.Info{}, errors.New("playerwin: 会话已关闭")
 	}
 	p.dec = dec
 	p.seekable = seekable
 	p.duration = info.Duration
+	p.audio = sink
+	p.audioErr = audioErr
 	p.started = true
 	p.mu.Unlock()
 	go p.decodeLoop()
@@ -129,7 +161,11 @@ func (p *Player) Play() {
 	p.mu.Lock()
 	p.pacer.play(p.now())
 	p.state = StatePlaying
+	a := p.audio
 	p.mu.Unlock()
+	if a != nil {
+		a.resume()
+	}
 }
 
 // Pause 暂停（时钟停在当前位置）。
@@ -143,7 +179,11 @@ func (p *Player) Pause() {
 	if p.state == StatePlaying {
 		p.state = StatePaused
 	}
+	a := p.audio
 	p.mu.Unlock()
+	if a != nil {
+		a.pause()
+	}
 }
 
 // Seek 跳到 sec 秒。真正的 dec.Seek 在解码线程里执行（解码器非并发安全）。
@@ -183,11 +223,20 @@ func (p *Player) Seek(sec float64) error {
 		p.pacer.anchor(sec, p.now())
 		p.state = StatePaused
 	}
+	a := p.audio
 	p.mu.Unlock()
+	if a != nil {
+		// 解码线程已经 resetTo(sec) 并重锚了音频时钟；这里只同步暂停态。
+		if wasPlaying {
+			a.resume()
+		} else {
+			a.pause()
+		}
+	}
 	return nil
 }
 
-// SetVolume 设置软件音量（M5 真正混音；M4 只保存值）。
+// SetVolume 设置软件音量（乘增益，不调用 waveOutSetVolume，避免改系统音量）。
 func (p *Player) SetVolume(v float64) {
 	if v < 0 {
 		v = 0
@@ -197,18 +246,16 @@ func (p *Player) SetVolume(v float64) {
 	}
 	p.mu.Lock()
 	p.volume = v
+	a := p.audio
 	p.mu.Unlock()
+	if a != nil {
+		a.setVolume(v)
+	}
 }
 
 // Position 是当前媒体时间（秒）。
 func (p *Player) Position() float64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	pos := p.pacer.position(p.now())
-	if p.duration > 0 && pos > p.duration {
-		pos = p.duration
-	}
-	return pos
+	return p.masterPosition()
 }
 
 // Duration 是总时长（秒）。
@@ -237,14 +284,22 @@ func (p *Player) Err() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err == nil {
+		if p.audioErr != nil {
+			return p.audioErr.Error()
+		}
+		if p.audio != nil {
+			return p.audio.errText()
+		}
 		return ""
 	}
 	return p.err.Error()
 }
 
-// SetFrame 接收 CSS 视口坐标（左上原点、逻辑像素，004 / §3.5）：
-// Windows 后端按父窗口 DPI 换算成物理像素，**不做** Cocoa 的 y 翻转。
-func (p *Player) SetFrame(x, y, w, h float64) {
+// SetFrame 接收引擎转交的 CSS 视口坐标（左上原点、逻辑像素，004 / §3.5）：
+// Windows 后端按父窗口 DPI 换算成物理像素，**不做** Cocoa 的 y 翻转；
+// vh 是 CSS 视口高度，只在 macOS 后端用于翻转，这里用不上。
+func (p *Player) SetFrame(x, y, w, h, vh float64) {
+	_ = vh
 	if p.isClosed() {
 		return
 	}
@@ -274,8 +329,8 @@ func (p *Player) Tick() {
 		p.mu.Unlock()
 		return
 	}
-	pos := p.pacer.position(p.now())
 	p.mu.Unlock()
+	pos := p.masterPosition()
 
 	f, dropped := p.ring.nextDue(pos)
 	if f != nil {
@@ -307,9 +362,10 @@ func (p *Player) Tick() {
 
 // Stats 返回「已显示帧数,丢帧数,位置」供测试与排障。
 func (p *Player) Stats() (shown, dropped int64, pos float64) {
+	pos = p.masterPosition()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.shown, p.dropped, p.pacer.position(p.now())
+	return p.shown, p.dropped, pos
 }
 
 // Close 的顺序（与 macOS 的 use-after-free 教训一致）：
@@ -327,9 +383,15 @@ func (p *Player) Close() {
 	p.mu.Unlock()
 
 	close(p.done)
+	if a := p.audio; a != nil {
+		a.pause() // 先停声，再等解码线程退出
+	}
 	p.ring.close()
 	if started {
 		<-p.loopDone
+	}
+	if p.audio != nil {
+		p.audio.close()
 	}
 	if dec != nil {
 		dec.Close()
@@ -363,13 +425,39 @@ func (p *Player) decodeLoop() {
 			if errors.Is(err, io.EOF) {
 				p.mu.Lock()
 				p.eof = true
+				a := p.audio
 				p.mu.Unlock()
+				if a != nil {
+					// 把最后不足一块的尾巴补静音写出去，再等设备放完（有上限，
+					// 期间响应 Close：p.done 一关就退出）。
+					a.finish()
+					a.tick()
+					deadline := time.Now().Add(500 * time.Millisecond)
+					for !a.ended() && time.Now().Before(deadline) {
+						select {
+						case <-p.done:
+							return
+						default:
+						}
+						a.tick()
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
 				return
 			}
 			p.fail(err)
 			return
 		}
 		if pkt.Video == nil {
+			if pkt.Audio != nil && p.audio != nil {
+				if !p.pushAudio(pkt.Audio) {
+					return
+				}
+				continue
+			}
+			if p.audio != nil {
+				p.audio.tick()
+			}
 			continue
 		}
 		v := pkt.Video
@@ -377,6 +465,28 @@ func (p *Player) decodeLoop() {
 		if !p.pushFrame(f) {
 			return
 		}
+		if p.audio != nil {
+			p.audio.tick()
+		}
+	}
+}
+
+// pushAudio 把一段音频送进 waveOut 队列；队列满时等一会儿，期间照样处理 seek/close。
+func (p *Player) pushAudio(a *media.AudioChunk) bool {
+	for {
+		if p.audio.push(a.Data, a.PTS) {
+			p.audio.tick()
+			return true
+		}
+		select {
+		case <-p.done:
+			return false
+		case req := <-p.seekCh:
+			p.applySeek(req)
+			return true
+		case <-time.After(5 * time.Millisecond):
+		}
+		p.audio.tick()
 	}
 }
 
@@ -415,13 +525,47 @@ func (p *Player) applySeek(req seekReq) {
 		return
 	}
 	p.ring.clear()
+	if p.audio != nil {
+		p.audio.resetTo(req.sec)
+	}
 	p.mu.Lock()
 	p.eof = false
+	p.audioFallback = false
 	if p.state == StateEnded {
 		p.state = StatePaused
 	}
 	p.mu.Unlock()
 	req.done <- nil
+}
+
+// masterPosition 给出调度用的媒体时间：有音频且没播完时用 waveOut 的播放位置，
+// 否则用 QPC 节拍器（无音轨，或音频比视频短，从音频末尾续上）。
+func (p *Player) masterPosition() float64 {
+	p.mu.Lock()
+	a := p.audio
+	dur := p.duration
+	p.mu.Unlock()
+	if a != nil && !a.ended() {
+		return clampToDuration(a.mediaTime(), dur)
+	}
+	p.mu.Lock()
+	if a != nil && !p.audioFallback {
+		p.pacer.anchor(a.mediaTime(), p.now())
+		p.audioFallback = true
+	}
+	pos := p.pacer.position(p.now())
+	p.mu.Unlock()
+	return clampToDuration(pos, dur)
+}
+
+func clampToDuration(pos, dur float64) float64 {
+	if pos < 0 {
+		return 0
+	}
+	if dur > 0 && pos > dur {
+		return dur
+	}
+	return pos
 }
 
 func (p *Player) fail(err error) {

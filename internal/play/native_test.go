@@ -28,7 +28,7 @@ type fakeSession struct {
 	vol      float64
 	seekable bool
 	err      string
-	frame    [4]float64
+	frame    [5]float64 // x, y, w, h, vh（CSS 坐标，vh 一起转交）
 	framed   bool
 	hidden   bool
 	closed   bool
@@ -61,9 +61,9 @@ func (s *fakeSession) Duration() float64   { s.mu.Lock(); defer s.mu.Unlock(); r
 func (s *fakeSession) State() string       { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
 func (s *fakeSession) Seekable() bool      { s.mu.Lock(); defer s.mu.Unlock(); return s.seekable }
 func (s *fakeSession) Err() string         { s.mu.Lock(); defer s.mu.Unlock(); return s.err }
-func (s *fakeSession) SetFrame(x, y, w, h float64) {
+func (s *fakeSession) SetFrame(x, y, w, h, vh float64) {
 	s.mu.Lock()
-	s.frame = [4]float64{x, y, w, h}
+	s.frame = [5]float64{x, y, w, h, vh}
 	s.framed = true
 	s.mu.Unlock()
 }
@@ -271,7 +271,8 @@ func TestNativeControlsDriveSession(t *testing.T) {
 		t.Fatalf("音量 = %v，期望 0.35", sess.vol)
 	}
 
-	// 坐标：CSS 左上原点 → Cocoa 左下原点（y' = vh - y - h）。
+	// 坐标（T6.1）：引擎原样转交 CSS 左上原点坐标，连 vh 一起给后端；
+	// 翻转只发生在 macOS 后端的适配层（desktop/native.go）。
 	resp = postJSONResp(t, ts.URL+"/player/rect", map[string]float64{
 		"x": 10, "y": 100, "w": 320, "h": 180, "vh": 700,
 	})
@@ -279,7 +280,7 @@ func TestNativeControlsDriveSession(t *testing.T) {
 	if !sess.framed {
 		t.Fatal("SetFrame 未被调用")
 	}
-	want := [4]float64{10, 420, 320, 180}
+	want := [5]float64{10, 100, 320, 180, 700}
 	if sess.frame != want {
 		t.Fatalf("frame = %v，期望 %v", sess.frame, want)
 	}

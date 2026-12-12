@@ -223,6 +223,16 @@ func (s *surface) paint(hdc uintptr) {
 		C.int(dst.X), C.int(dst.Y), C.int(dst.W), C.int(dst.H))
 }
 
+// lastFramePTS 是当前显示帧的 PTS（测试断言音画同步用）。
+func (s *surface) lastFramePTS() (float64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil {
+		return 0, false
+	}
+	return s.last.pts, true
+}
+
 // Capture 把客户区截成 top-down BGRA（测试/证据用，不写盘）。
 func (s *surface) Capture() ([]byte, int, int, error) {
 	if s.closed.Load() {
@@ -251,6 +261,18 @@ func (s *surface) ClientSize() (int, int) {
 	return int(w), int(h)
 }
 
+// Frame 返回子窗口在父窗口客户区里的矩形（像素，左上原点）。
+func (s *surface) Frame() (Rect, bool) {
+	if s.closed.Load() {
+		return Rect{}, false
+	}
+	var x, y, w, h C.int
+	if C.smwin_frame(C.uintptr_t(s.hwnd), &x, &y, &w, &h) == 0 {
+		return Rect{}, false
+	}
+	return Rect{X: int(x), Y: int(y), W: int(w), H: int(h)}, true
+}
+
 // Close 停消息循环并销毁子窗口；幂等，关闭后其它方法都是空操作。
 func (s *surface) Close() {
 	if s.closed.Swap(true) {
@@ -275,3 +297,18 @@ func nowSeconds() float64 { return float64(C.smwin_now()) }
 
 // isWindow 报告句柄是否仍是有效窗口（测试断言销毁用）。
 func isWindow(hwnd uintptr) bool { return C.smwin_is_window(C.uintptr_t(hwnd)) != 0 }
+
+// IsWindow 是 isWindow 的导出版本（E2E 工具断言窗口存活用）。
+func IsWindow(hwnd uintptr) bool { return isWindow(hwnd) }
+
+// CaptureWindow 截取任意窗口的客户区为 top-down BGRA（E2E 证据/测试用）。
+func CaptureWindow(hwnd uintptr) ([]byte, int, int, error) {
+	var p *C.uint8_t
+	var w, h C.int
+	if C.smwin_capture(C.uintptr_t(hwnd), &p, &w, &h) == 0 {
+		return nil, 0, 0, errors.New("playerwin: 截取窗口失败")
+	}
+	defer C.smwin_free(unsafe.Pointer(p))
+	n := int(w) * int(h) * 4
+	return C.GoBytes(unsafe.Pointer(p), C.int(n)), int(w), int(h), nil
+}
