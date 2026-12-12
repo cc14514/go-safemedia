@@ -1,3 +1,5 @@
+//go:build darwin
+
 // Package playertest 只给测试用：准备一个离开屏幕的 NSWindow，
 // 让播放视图能挂上去，并在测试里驱动主线程 run loop。
 //

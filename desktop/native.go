@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 // 原生播放面（US12）：把引擎的 NativePlayer 接口接到内嵌 ffmpeg + AVFoundation 上。

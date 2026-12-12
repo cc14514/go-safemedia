@@ -1,3 +1,5 @@
+//go:build darwin
+
 package player_test
 
 // 真解码 + 真系统显示层的自动化验证（L1 里最硬的一条）。

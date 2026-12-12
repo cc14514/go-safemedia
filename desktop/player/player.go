@@ -1,3 +1,5 @@
+//go:build darwin
+
 // Package player 把解码好的帧/音频交给系统合成（AVFoundation），
 // 并把播放控制（播放/暂停/跳转/音量/位置）暴露成 Go 方法。
 //

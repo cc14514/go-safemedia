@@ -1,6 +1,6 @@
 # go-safemedia 使用手册
 
-版本 `1.0.0`（开发树标记为 `dev`）· 密档格式 `.svid` v1 · 适用平台 macOS / Linux / Windows（原生播放面无 Windows/Linux 版）
+版本 `1.0.0`（开发树标记为 `dev`）· 密档格式 `.svid` v1 · 适用平台 macOS / Windows / Linux（Windows 桌面版 v0 走 WebView2 浏览器播放；原生解码器仅 macOS）
 
 本手册面向**使用者**：从安装、上手，到日常备份、搬运、恢复与排障。想了解内部设计与安全论证请看 `specs/001/plan.md` 与 `docs/requirements.md`。
 
@@ -80,19 +80,37 @@ safemedia version     # → go-safemedia dev（发布包显示注入的版本号
 safemedia --help
 ```
 
-### Windows（命令行发行包）
+### Windows（桌面版 + 命令行发行包）
 
-Windows 首版只提供命令行，没有桌面外壳。从 Release 下载 `safemedia_<版本>_windows_amd64.zip`，解压即得 `safemedia.exe`（包内另有 `说明.txt` 与 `LICENSE`）：
+从 Release 下载 `safemedia_<版本>_windows_amd64.zip`，解压得到：
+
+| 文件 | 用途 |
+|---|---|
+| `safemedia.exe` | 桌面版：双击打开窗口，登录、账户管理、封存、目录树与播放都在窗口里 |
+| `safemedia-cli.exe` | 命令行：封存、建账户、播放 |
+| `说明.txt` / `LICENSE` | 使用说明与源代码许可证 |
+
+桌面版需要 **Microsoft Edge WebView2 运行时**（Windows 11 自带；Windows 10 通常随 Edge 已安装；缺失时窗口会提示先从 Microsoft 安装）。首次使用：双击 `safemedia.exe` → 登录页点「账户管理 → 创建账户」→ 抄写助记词并通过复述抽查 → 用该账户解锁；封存点索引页「封存」→「选择视频文件…／选择文件夹…」，也可以把文件拖进窗口。
+
+**Windows 桌面版 v0 的播放能力边界**：
+
+| 容器 | 窗口内播放 | 说明 |
+|---|---|---|
+| mp4 / mov / webm | ✅ | WebView2 是 Chromium 内核，走引擎的 `127.0.0.1` + `<video>` |
+| mkv / avi / flv | ❌ | 原生解码器尚未移植到 Windows；可用命令行配合 mpv |
+
+命令行用法：
 
 ```bat
-safemedia.exe account create
-safemedia.exe seal D:\Videos\a.mp4 -o D:\Vaults\a.mp4.svid
-safemedia.exe play D:\Vaults\a.mp4.svid
+safemedia-cli.exe account create
+safemedia-cli.exe seal D:\Videos\a.mp4 -o D:\Vaults\a.mp4.svid
+safemedia-cli.exe play D:\Vaults\a.mp4.svid
+safemedia-cli.exe play D:\Vaults\a.mp4.svid --player mpv
 ```
 
-`play` 会在 `127.0.0.1` 上起环回服务并调用系统默认浏览器；装了 mpv 可加 `--player mpv`。cmd/PowerShell 不会把 `~` 展开后传给程序，路径请写完整路径或相对路径。维护者可用 `make dist-windows VERSION=x.y.z` 交叉编译出这个包。
+`play` 会在 `127.0.0.1` 上起环回服务并调用系统默认浏览器；mkv / avi / flv 请装 mpv 并加 `--player mpv`。cmd/PowerShell 不会把 `~` 展开后传给程序，路径请写完整路径或相对路径。维护者可用 `make dist-windows VERSION=x.y.z` 产出桌面 + 命令行包（Wails v2 的 Windows 后端纯 Go，不需要 cgo/gcc）。
 
-### 桌面版（macOS，首版）
+### 桌面版（macOS）
 
 不想开终端就用桌面版：一个原生窗口套系统 webview，内部复用同一套引擎与目录树。首版仅支持 **macOS / Apple Silicon**，**不做签名与公证**。
 
@@ -165,11 +183,12 @@ make desktop-run      # 构建并直接运行（调试用）
 
 | 组件 | 是否必需 | 说明 |
 |---|---|---|
-| 系统浏览器 | 仅命令行模式需要 | 桌面版不需要浏览器；命令行模式由系统默认浏览器打开播放页 |
+| 系统浏览器 | 仅命令行模式需要 | macOS 桌面版不需要浏览器；命令行模式由系统默认浏览器打开播放页 |
+| Microsoft Edge WebView2 运行时 | Windows 桌面版需要 | Windows 11 自带；Windows 10 通常随 Edge 已安装。命令行版不需要 |
 | `mpv` | 可选 | 只有命令行模式需要：看浏览器解不了的视频时用 `--player mpv`。**桌面版不需要 mpv**（自带解码器） |
 | Go 工具链 + Xcode 命令行工具 | 仅构建需要 | 构建桌面外壳要编译内嵌 ffmpeg（`make ffmpeg-sdk`）；运行发布包不需要 |
 
-平台支持：macOS、Linux、Windows 都能构建与运行（拉起浏览器分别用 `open` / `xdg-open` / `rundll32`）。自动化测试主要在 macOS 上验证；Windows 命令行发行包另有交叉编译与冒烟记录（见 `docs/releases/v1.0.0.md` 的「Windows 命令行（补充）」）。
+平台支持：macOS、Windows、Linux 都能构建与运行（拉起浏览器分别用 `open` / `rundll32` / `xdg-open`）。Windows 桌面版复用同一引擎，在 WebView2 里播放 mp4/mov/webm；mkv/avi/flv 的原生解码面仅 macOS 提供。自动化测试主要在 macOS 上验证，Windows 桌面外壳的编译、单元/集成测试与窗口冒烟见 `docs/releases/v1.0.0.md` 的「Windows（桌面版 + 命令行）」。
 
 ---
 

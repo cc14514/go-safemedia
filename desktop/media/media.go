@@ -1,3 +1,5 @@
+//go:build darwin
+
 // Package media 用内嵌的最小 LGPL ffmpeg 解封装 + 解码密档里的视频（003 / US12）。
 //
 // 为什么不用浏览器的 <video>：WKWebView（桌面外壳的引擎）只认 mp4/mov/webm，

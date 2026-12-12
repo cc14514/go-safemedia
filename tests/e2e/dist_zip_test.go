@@ -19,9 +19,10 @@ func TestDistZipHasUTF8Filenames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zips, err := filepath.Glob(filepath.Join(root, "dist", "safemedia_*.zip"))
+	// 只检查 macOS 发行包；Windows 包有独立内容与平台断言（见下一条用例）。
+	zips, err := filepath.Glob(filepath.Join(root, "dist", "safemedia_*_darwin-arm64.zip"))
 	if err != nil || len(zips) == 0 {
-		t.Skip("没有 dist/*.zip（先跑 make dist）")
+		t.Skip("没有 macOS dist zip（先跑 make dist）")
 	}
 	sort.Strings(zips)
 	path := zips[len(zips)-1]
@@ -74,4 +75,53 @@ func TestDistZipHasUTF8Filenames(t *testing.T) {
 
 	record("US6 AC6.5 发行 zip 的中文文件名带 UTF-8 标志位（unzip 可正确解出）",
 		"ditto 不置 bit 11", "已由 tools/ziputf8 置位", filepath.Base(path), nonASCII > 0)
+}
+
+// Windows 发行包必须是桌面版 + 命令行，且中文文件名同样带 UTF-8 标志位。
+func TestWindowsDistContainsDesktopAndCLI(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zips, err := filepath.Glob(filepath.Join(root, "dist", "safemedia_*_windows_amd64.zip"))
+	if err != nil || len(zips) == 0 {
+		t.Skip("没有 Windows dist zip（先跑 make dist-windows）")
+	}
+	sort.Strings(zips)
+	path := zips[len(zips)-1]
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatalf("%s 不是合法 zip：%v", path, err)
+	}
+	defer zr.Close()
+
+	want := map[string]bool{
+		"safemedia.exe":     false,
+		"safemedia-cli.exe": false,
+		"说明.txt":            false,
+		"LICENSE":           false,
+	}
+	for _, f := range zr.File {
+		base := filepath.Base(strings.TrimSuffix(f.Name, "/"))
+		if _, ok := want[base]; ok && !f.FileInfo().IsDir() {
+			want[base] = true
+		}
+		for _, r := range f.Name {
+			if r > 127 && f.Flags&0x800 == 0 {
+				t.Errorf("%s：非 ASCII 文件名缺 UTF-8 标志位：%q", filepath.Base(path), f.Name)
+			}
+		}
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("Windows 发行包缺少 %s", name)
+		}
+	}
+	allFound := true
+	for _, found := range want {
+		allFound = allFound && found
+	}
+
+	record("AC5.1 Windows 发行包含桌面版 + 命令行 + 说明",
+		"旧包只有命令行", "safemedia.exe 与 safemedia-cli.exe 同包", filepath.Base(path), allFound)
 }

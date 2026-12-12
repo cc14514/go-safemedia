@@ -1,6 +1,6 @@
 # specs/002 — go-safemedia 桌面外壳（macOS 首版）
 
-- 状态：US1–US6 已实现并过门禁（L1/L2/L3 全绿 + `make dist` 出产物）；US7（库根目录选择器）为用户指示新增（2026-10-15），已实现。
+- 状态：US1–US6 已实现并过门禁（L1/L2/L3 全绿 + `make dist` 出产物）；US7（库根目录选择器）为用户指示新增（2026-10-15），已实现；Windows x64 桌面版 v0（WebView2，2026-12-12）已实现并出包。
 - 上游：`docs/requirements.md` 的 FR-6；决策依据 `docs/adr/0001-desktop-shell-wails-loopback.md`
 - 术语：`CONTEXT.md`（引擎 / 桌面外壳 / 登录页）
 - 被继承的规格：`specs/001/spec.md`（引擎行为不变，本规格只加外壳与登录页）
@@ -10,7 +10,7 @@
 
 外壳 = 一个系统 webview 窗口（Wails v2，WKWebView）套住**既有引擎**：外壳以**锁定态**启动引擎的 `127.0.0.1` 播放服务，窗口加载**登录页**，提交账户口令后解锁私钥并自动重定向到引擎原有的目录树索引页 / 播放页。外壳**不重复实现**封存、启封、目录树与播放 UI，只提供「窗口 + 启动 + 登录 + 禁用 webview 缓存 + 打包」。
 
-首版仅 **macOS arm64**、不签名不公证，经 GitHub Release 分发（zip 内含 `.app` 与 CLI）。
+macOS 首版为 **arm64**、不签名不公证，经 GitHub Release 分发（zip 内含 `.app` 与 CLI）。Windows x64 桌面版 v0 使用 Wails v2 + WebView2，复用同一引擎与页面；播放走浏览器 `<video>`，不移植原生解码器。
 
 ## 依据（已实证，非假设）
 
@@ -18,9 +18,16 @@
 
 ## Scope
 
-**包含**：单窗口外壳；loopback 登录页与会话（锁定态启动 → 口令解锁 → 索引页）；**登录页的账户选择**（列出本机可用账户 → 选中账户 → 用该账户的口令解锁）；**登录页的账户管理**（创建 / 恢复 / 删除，仅锁定态可进；见 US9）；**图形化封存**（把视频文件或目录拖进窗口 → 封存到输出目录 → 面板实时进度；见 US10）；复用引擎播放服务与目录树 UI；**引擎内置的库根目录选择页**（浏览子目录 → 设为库根 → 重扫；由外壳持久化）；索引页显示当前库根；空闲锁定回到登录页；退出即关端口并清密钥；禁用 webview 磁盘缓存；`make dist` / `make release`（macOS arm64）；版本号经 ldflags 注入。
+**包含**：单窗口外壳；loopback 登录页与会话（锁定态启动 → 口令解锁 → 索引页）；**登录页的账户选择**（列出本机可用账户 → 选中账户 → 用该账户的口令解锁）；**登录页的账户管理**（创建 / 恢复 / 删除，仅锁定态可进；见 US9）；**图形化封存**（把视频文件或目录拖进窗口 → 封存到输出目录 → 面板实时进度；见 US10）；复用引擎播放服务与目录树 UI；**引擎内置的库根目录选择页**（浏览子目录 → 设为库根 → 重扫；由外壳持久化）；索引页显示当前库根；空闲锁定回到登录页；退出即关端口并清密钥；禁用 webview 磁盘缓存；`make dist` / `make release`（macOS arm64）；`make dist-windows`（Windows x64：`safemedia.exe` + `safemedia-cli.exe`）；版本号经 ldflags 注入。
 
-**不含**：Windows/Linux 外壳（cgo 外壳无法从 macOS 交叉编译，见 ADR 0001）；签名与公证；**导入任意钱包私钥/助记词的入口**（宪法红线，AC9.5）；外壳内的 mpv 通道；自动更新；登录页账户列表的运行中热加载（登录页仍在启动时发现一次，AC8.1；账户管理页每次渲染重新发现，AC9.1）；封存进度面板之外的封存参数（不提供容器转码、不提供覆盖已存在密档、不提供并发多文件，见 AC10.5）；文件内容上传与浏览器 DOM 拖放（两条封存入口都只传**路径**，见 AC10.8/AC11.6）。
+**不含**：Linux 外壳；Windows 原生解码面（mkv/avi/flv 的 ffmpeg + 显示层移植）；签名与公证；**导入任意钱包私钥/助记词的入口**（宪法红线，AC9.5）；外壳内的 mpv 通道；自动更新；登录页账户列表的运行中热加载（登录页仍在启动时发现一次，AC8.1；账户管理页每次渲染重新发现，AC9.1）；封存进度面板之外的封存参数（不提供容器转码、不提供覆盖已存在密档、不提供并发多文件，见 AC10.5）；文件内容上传与浏览器 DOM 拖放（两条封存入口都只传**路径**，见 AC10.8/AC11.6）。
+
+### Windows v0（2026-12-12）
+
+- 平台：Windows 10/11 x64，Wails v2.16 + Microsoft Edge WebView2；包内 `safemedia.exe` 为 GUI 子系统，`safemedia-cli.exe` 为命令行。
+- 复用：AC1–AC11 的窗口、登录、账户管理、封存、目录树与锁定语义；`internal/` 无 Wails/ffmpeg 依赖的边界不变。
+- 播放：不注入 `NativePlayer`，引擎走 `127.0.0.1` 环回流 + `<video>`；WebView2（Chromium）可直接播 mp4/mov/webm；mkv/avi/flv 在 Windows 桌面版不支持，可用 `safemedia-cli.exe play --player mpv`。
+- 构建：Wails v2 的 Windows 后端纯 Go（`go-webview2` + 内嵌 `WebView2Loader.dll`），`wails build -s` 不需要 cgo/gcc/Node。
 
 ## User Stories & Acceptance Scenarios
 
@@ -148,7 +155,7 @@
 
 - **NFR-1 体积**：`.app`（含引擎）≤ 15 MB（spike 实测空壳 9.1 MB）。
 - **NFR-2 构建**：`make dist` 在本机完成，**不依赖 Node/npm**（`wails build -s` 跳过前端构建）。
-- **NFR-3 平台**：首版仅 macOS arm64；不签名、不公证；README 说明 Gatekeeper 的 `xattr -d com.apple.quarantine` 处置。
+- **NFR-3 平台**：macOS 桌面版为 arm64，不签名、不公证；README 说明 Gatekeeper 的 `xattr -d com.apple.quarantine` 处置。Windows x64 桌面版 v0 不签名、不公证，播放能力限于 WebView2 可解码的 mp4/mov/webm；两个平台共用 `.svid` v1 与账户格式。
 - **NFR-4 安全**：沿用引擎的分块 AEAD 与 keystore 参数（不因外壳放宽）；外壳禁用 webview 磁盘缓存；服务仅绑环回；媒体 URL 带随机 token。
 - **NFR-5 明文不落盘**：外壳不新增任何明文落盘点。
 - **NFR-6 依赖**：新增依赖仅 Wails v2（及其传递依赖），须回评审门；不得引入 Node 运行时依赖。

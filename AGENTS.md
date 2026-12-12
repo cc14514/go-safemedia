@@ -22,14 +22,14 @@ make vet fmt smoke  # go vet ./... / gofmt -l -w . / ./bin/safemedia --help
 go test ./internal/vault -run TestSealOpen   # 跑单个包 / 单个测试
 go test -race ./internal/play/...            # 门控/锁定改动后必跑（清密钥与解密读的竞争）
 
-# 桌面外壳与分发（桌面仅 macOS/arm64；另有 Windows 命令行包）
+# 桌面外壳与分发（macOS/arm64 原生播放；Windows x64 桌面版 v0 走 WebView2 + CLI）
 make ffmpeg-sdk                    # 从源码构建最小 LGPL ffmpeg -> .sdk/ffmpeg（首次 3–5 分钟；.complete 存在即跳过）
 make desktop                       # 先 ffmpeg-sdk，再 wails build -s，再打图标/装 dylib/重签 -> desktop/build/bin/safemedia.app
                                    # 末步自动跑 desktop-icon：sips+iconutil 重做 .icns 并重新自签
 make desktop-icon-svg              # 只在改图标时用：由 build/appicon.svg 渲染 1024 的 appicon.png（无头 Chrome）
 make desktop-test                  # 只跑外壳相关单测，不需要 wails CLI
 make dist VERSION=1.0.0            # -> dist/safemedia_<ver>_darwin-arm64.zip（.app + CLI + 说明.txt）
-make dist-windows VERSION=1.0.0    # -> dist/safemedia_<ver>_windows_amd64.zip（仅 CLI，纯 Go 交叉编译）
+make dist-windows VERSION=1.0.0    # -> dist/safemedia_<ver>_windows_amd64.zip（safemedia.exe 桌面版 + safemedia-cli.exe + 说明）
 make release VERSION=1.0.0         # gh release create/upload（需 gh 已登录）
 
 # L3 真实样本（fetch-samples.sh 需联网下载 4 个样本）
@@ -49,9 +49,9 @@ internal/seal/       collect.go 输入展开（CLI 与页面共用）/ queue.go 
 internal/cli/        cobra 命令（中文输出）、prompt.go 交互、exit.go 退出码
 internal/version/    构建时注入的版本号（CLI 与外壳共用，见 Makefile 的 LDFLAGS）
 internal/desktopcfg/ 外壳的目标解析（启动参数 > desktop.json > 默认库）、账户发现（accounts.go）与配置读写
-desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（把引擎的 NativePlayer 接到 desktop/player）
-desktop/media/       ffmpeg cgo 封装：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
-desktop/player/      原生播放会话：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
+desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（darwin：NativePlayer → desktop/player；非 darwin：native_stub.go 返回 nil → 浏览器播放）、selftest_darwin.go / selftest_nondarwin.go
+desktop/media/       ffmpeg cgo 封装（全部文件 `//go:build darwin`）：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
+desktop/player/      原生播放会话（全部文件 `//go:build darwin`）：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
 tools/ffmpeg-sdk/    build.sh（源码构建最小 LGPL ffmpeg，固定 URL+sha256+断言，并生成 许可/）、bundle.sh（dylib 进 .app、改 @rpath、重签）
 tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
 tools/zipdist/       把发行目录打成 zip（保留顶层目录；Go archive/zip 自动置 UTF-8 标志）
@@ -84,6 +84,8 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - 无真实样本时 L3 退回合成 mp4。`fetch-samples.sh` 联网下载 4 个样本，其中 filesamples 的 `sample_640x360.mp4/.mov` 连原文件在 Chrome 里也不可解码（正常，走 mpv 提示路径）——不要误判为解密流缺陷。
 
 ## 原生播放面（`desktop/player` + `desktop/media`，specs/003）
+
+- **平台边界**：`desktop/media`、`desktop/player`、`desktop/playertest` 与 `desktop/native.go` 全部带 `//go:build darwin`。非 darwin 的 `desktop/native_stub.go` 返回 nil，引擎按既有逻辑走浏览器 `<video>`；`internal/` 仍然零桌面依赖。新增任何 import AppKit/ffmpeg 的文件都必须带 darwin tag。
 
 - **链路**：`.svid` → `vault.Reader` → `io.ReaderAt` → ffmpeg 自定义 AVIO → 解码帧（内存）→ `AVSampleBufferDisplayLayer`；音频 → `AVSampleBufferAudioRenderer`；两者挂同一个 `AVSampleBufferRenderSynchronizer`（系统负责音画同步）。**明文不落盘、不经环回**：页面里没有任何媒体 URL。
 - **接口边界**：`internal/play/native.go` 只定义 `NativePlayer`/`NativeSession`；实现（`desktop/native.go` → `desktop/player`）由外壳注入 `LibraryOptions.Native` / `Options.Native`。CLI 不注入 → 仍走浏览器 `<video>` + `/media/<token>`。
@@ -136,7 +138,7 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - **封存不覆盖已存在的密档**：`vault.SealOptions{Overwrite:false}` 用 `O_EXCL` 在写第一个字节之前判定（`ErrTargetExists`）；CLI 仍走 `SealFileWithProgress`（默认覆盖，语义不变）。取消/失败清理半成品（其中不含明文）。
 - **创建账户的助记词只出现一次**：`Create` 生成账户 → 助记词只在内存 challenge 里（`putChallenge`）→ 复述抽查通过后才 `ConfirmCreate` 写盘；助记词**从不预写盘**（cli 也是这个顺序），`CancelCreate` 丢弃。抽查失败可重抄，口令与助记词不回显到页面。账户管理页响应头同样 `no-store`，webview 不留缓存。
 - **库根在页面里可换**（US7）：索引页 → `/library` 目录选择页（逐级浏览 + 每目录直含密档数）→ `POST /library` → `SetRoot` 规范路径、重扫、原子替换 root/tree/byID/order（`id` 重新分配）→ 回调 `LibraryOptions.OnLibraryChange`（外壳写 `desktop.json` 并保留 account 字段；CLI 不传该回调，选择只对本次会话有效）。非法路径**不改动任何状态**、在页面内显示中文原因；`~` 会展开、相对路径规范为绝对路径。锁定态一律回登录页（不枚举本机目录）。
-- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。桌面首版仅 macOS/arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。Windows 另有 `make dist-windows`：纯 Go 交叉编译出 `safemedia.exe` + `说明.txt` + `LICENSE` 的 zip，**不含桌面外壳**。
+- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。macOS 桌面版为 arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。Windows 用 `make dist-windows`：`desktop-windows`（`wails build -s -platform windows/amd64`，**Wails v2 的 Windows 后端纯 Go、不需要 cgo/gcc**）产出 `safemedia.exe`，再纯 Go 编译 `safemedia-cli.exe`，连同 `说明.txt` + `LICENSE` 打成 zip。
 - **明文红线在 webview 缓存上已验证**：WKWebView 用持久化数据仓库（`~/Library/Caches/<bundle-id>/WebKit`、`~/Library/WebKit/<bundle-id>`），但它尊重 `Cache-Control: no-store`——对照实验（可缓存对照有残留、引擎 `no-store` 响应与真实 mp4 流零残留）见 `tests/e2e/REPORT.md` 的 002 段。**改播放页/媒体响应头时不得去掉 `no-store`。**
 
 ## 本机环境（opencode 网关）
@@ -150,6 +152,6 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 ## 交付门禁
 
 - `make test`（L1+L2）全绿；`make test-l3` 生成 `tests/e2e/REPORT.md` 且**全 PASS**（优先带真实样本跑）。
-- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`；Windows 命令行包用 `make dist-windows VERSION=x.y.z`（Windows 桌面外壳与签名公证不在首版范围）。
+- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`；Windows 桌面 + 命令行包用 `make dist-windows VERSION=x.y.z`。Windows 桌面版 v0 的播放走 WebView2（mp4/mov/webm），mkv/avi/flv 需 CLI + mpv；Windows 签名与公证不在首版范围。
 - 用户可见行为/命令/退出码变化 → 同步更新 `docs/manual.md`。
 - 新缺陷 → 记录根因/影响范围/修复文件，**回流本文件「易错点」**；构建/测试/结构/约定变化 → 同步本文件与 `specs/001/*.md`。

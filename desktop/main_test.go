@@ -120,7 +120,11 @@ func TestBootstrapPayloadIsValidJSON(t *testing.T) {
 		t.Fatal("未找到 BOOT 赋值")
 	}
 	rest := string(out)[start+len("var BOOT = "):]
-	end := strings.Index(rest, ";\n")
+	// 引导页在 Git for Windows 的检出里可能是 CRLF，不能只找 ";\n"。
+	end := strings.Index(rest, ";")
+	if end < 0 {
+		t.Fatal("BOOT 赋值没有分号结尾")
+	}
 	var got bootInfo
 	if err := json.Unmarshal([]byte(rest[:end]), &got); err != nil {
 		t.Fatalf("注入的不是合法 JSON: %v\n%s", err, rest[:end])

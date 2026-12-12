@@ -1,10 +1,10 @@
-// Command safemedia-desktop 是 go-safemedia 的桌面外壳（首版仅 macOS）。
+// Command safemedia-desktop 是 go-safemedia 的桌面外壳（macOS 原生播放 / Windows WebView2）。
 //
 // 外壳刻意保持「薄」——它不做 UI，也不自己实现 HTTP：
 //
 //	① 解析播放目标（启动参数 > ~/.safemedia/desktop.json > 默认库）；
 //	② 以「锁定态」启动引擎（internal/play），此时只对外提供登录页；
-//	③ 用系统 WKWebView 装一个窗口，把窗口指向引擎的 127.0.0.1 地址，
+//	③ 用系统 webview（macOS WKWebView / Windows WebView2）装一个窗口，把窗口指向引擎的 127.0.0.1 地址，
 //	   之后目录树、播放页、空闲锁定全部复用引擎自己的页面；
 //	④ 窗口关闭/退出时清零密钥并关停服务。
 //
@@ -30,7 +30,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"github.com/cc14514/go-safemedia/desktop/media"
 	"github.com/cc14514/go-safemedia/internal/account"
 	"github.com/cc14514/go-safemedia/internal/desktopcfg"
 	"github.com/cc14514/go-safemedia/internal/play"
@@ -166,21 +165,6 @@ func homeDir() (string, error) {
 		return h, nil
 	}
 	return os.UserHomeDir()
-}
-
-// selfTest 是打包后的启动自检：只验证「包内的 @rpath 动态库能被 dyld 加载」，
-// 不开窗口、不碰账户与密档。用法：SAFEMEDIA_SELFTEST=1 safemedia.app/Contents/MacOS/safemedia
-//
-// 存在的理由：dyld 的搜索路径只有在真跑包里那个可执行文件时才算被验证过，
-// 而开窗口的人工冒烟会闪一下屏幕、也没法进自动化。
-func selfTest() int {
-	v := media.Version()
-	if v == "" {
-		fmt.Fprintln(os.Stderr, "[selftest] ✗ 内嵌解码器加载失败")
-		return 1
-	}
-	fmt.Printf("[selftest] OK 内嵌解码器 %s；版本 %s\n", v, version.String())
-	return 0
 }
 
 func main() {
