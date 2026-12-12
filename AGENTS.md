@@ -50,9 +50,10 @@ internal/cli/        cobra 命令（中文输出）、prompt.go 交互、exit.go
 internal/version/    构建时注入的版本号（CLI 与外壳共用，见 Makefile 的 LDFLAGS）
 internal/desktopcfg/ 外壳的目标解析（启动参数 > desktop.json > 默认库）、账户发现（accounts.go）与配置读写
 desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（darwin：NativePlayer → desktop/player；非 darwin：native_stub.go 返回 nil → 浏览器播放）、selftest_darwin.go / selftest_nondarwin.go
-desktop/media/       ffmpeg cgo 封装（全部文件 `//go:build darwin`）：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
+desktop/media/       ffmpeg cgo 封装（darwin 与 windows，解密逻辑共用；cgo 参数分在 link_darwin.go / link_windows.go）：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
 desktop/player/      原生播放会话（全部文件 `//go:build darwin`）：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
-tools/ffmpeg-sdk/    build.sh（源码构建最小 LGPL ffmpeg，固定 URL+sha256+断言，并生成 许可/）、bundle.sh（dylib 进 .app、改 @rpath、重签）
+desktop/playerwin/   Windows 原生播放面（windows+cgo，specs/004）：Win32 WS_CHILD 子窗口 + GDI StretchDIBits 出帧 + 帧环/节拍器；geom.go 的 ScaleCSS 是 CSS→物理像素（左上原点，不翻转）
+tools/ffmpeg-sdk/    build.sh / bundle.sh（macOS：源码构建最小 LGPL ffmpeg 到 .sdk/ffmpeg，dylib 进 .app、改 @rpath、重签）；build-windows.ps1 / bundle-windows.ps1 / win-common.ps1（Windows：w64devkit 2.12.0 + NASM 2.16.03 构建到 .sdk/ffmpeg-win）
 tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
 tools/zipdist/       把发行目录打成 zip（保留顶层目录；Go archive/zip 自动置 UTF-8 标志）
                      frontend/dist/index.html（引导页，**源码**，别被忽略）+ build/appicon.svg+png（应用图标源，**源码**）
@@ -124,6 +125,9 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 15. **`ditto -c -k` 不置 zip 的 UTF-8 标志位**：文件名里的 UTF-8 字节原样写入，macOS 归档实用工具显示正常，但 `unzip` 按 CP437 解 → `许?/`、`说??.txt`。`make dist` 末尾必须跑 `go run ./tools/ziputf8 <zip>`；`tests/e2e/dist_zip_test.go` 钉住产物里非 ASCII 名字都带 bit 11。Windows 包由 `tools/zipdist` 直接写 zip（Go 自动置 bit 11、条目分隔符固定 `/`），仍跑一遍 `ziputf8` 核对，别改用 `Compress-Archive`（Windows PowerShell 会写反斜杠分隔符）。
 16. **shell 里 `$VAR` 后面紧跟中文标点会被当成变量名的一部分**：`echo "${SDK}（…）"` 里的全角括号让 sh 把变量名解析成 `SDK（`，`set -u` 下直接 `unbound variable`——而且只在「跳过构建」那条分支才会踩到（缓存在时那段代码不执行）。变量后接非 ASCII 时一律写 `${VAR}`。
 17. **mpv 不能作为本项目依赖**：≥0.37 的 `meson.build` 里 `dependency('libplacebo')`/`dependency('libass')` 是裸依赖（无 `required:` 开关），`meson.options` 也没有关掉它们的选项 → 必然连带 libplacebo/vulkan + libass/freetype。要 demux+decode 就直接用 ffmpeg（见 ADR 0003）。
+18. **mingw 下 ffmpeg 必须 `make V=1`**：静默规则把 `@printf …` 拼进 CC（`common.mak`），define 展开后的行首空格让 GNU Make 不认 `@` 前缀，sh 把 `@printf` 当命令名 → 首次冷构建必失败。`build-windows.ps1` 已固定 `make -j V=1`。
+19. **PowerShell 5.1 按 ANSI 读 `.ps1`，含中文的脚本必须 UTF-8 带 BOM**：`apply_patch` 改写后 BOM 可能丢失，改完要复查（`[IO.File]::ReadAllBytes($p)[0..2]`）；测试读脚本时 `TrimPrefix "\ufeff"`。同理 PS 5.1 的 `*>` 把原生命令输出写成 UTF-16LE，要进产物的日志用 `| Out-String` + `Set-Content -Encoding UTF8`。
+20. **GDI 显示层的帧缓冲是「所有权转移」而非共享**：`frameRing.nextDue` 弹出的帧归窗口线程，`surface.present` 换下来的旧帧必须 `recycle` 回池；隐藏/关闭时 `present` 原样返回入参，也要回收——否则 4 个缓冲耗尽后解码线程永远等空间（曾因槽位仍被解码器复用而触发真实数据竞争）。`go test -race ./desktop/playerwin` 钉住这条。
 
 ## 桌面外壳（`desktop/`，specs/002）
 

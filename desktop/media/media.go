@@ -1,5 +1,3 @@
-//go:build darwin
-
 // Package media 用内嵌的最小 LGPL ffmpeg 解封装 + 解码密档里的视频（003 / US12）。
 //
 // 为什么不用浏览器的 <video>：WKWebView（桌面外壳的引擎）只认 mp4/mov/webm，
@@ -8,12 +6,12 @@
 //
 // 明文红线：输入的 io.ReaderAt 通常是 vault.Reader —— 解密只发生在内存里，
 // 帧数据也只在本进程内存中交给显示层，不落盘、不经过 127.0.0.1。
+//
+// 平台差异只在 cgo 的 include/链接参数：darwin 见 link_darwin.go，Windows 见
+// link_windows.go（004 / M2）。解码逻辑本身两端共用同一份代码。
 package media
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../.sdk/ffmpeg/include
-#cgo LDFLAGS: -L${SRCDIR}/../../.sdk/ffmpeg/lib -lavformat -lavcodec -lavutil -lswresample -lswscale -Wl,-rpath,${SRCDIR}/../../.sdk/ffmpeg/lib
-
 #include <stdlib.h>
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>

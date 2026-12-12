@@ -19,37 +19,37 @@
 
 ## M1 工具链（最小 LGPL ffmpeg 7.1，Windows）
 
-- [ ] T1.1 **测试先行**：构建脚本固定源码 URL + sha256；篡改/缺失必须失败
-- [ ] T1.2 **测试先行**：配置日志断言 `License: LGPL version 2.1 or later`；DLL 依赖只能是系统库 + 5 个库
-- [ ] T1.3 **测试先行**：产物断言 5 个 DLL 齐全；不得有 `avfilter`/`avdevice`/`ffmpeg.exe`
-- [ ] T1.4 实现 `tools/ffmpeg-sdk/build-windows.*`（w64devkit + NASM；可重复构建）
-- [ ] T1.5 实现 `tools/ffmpeg-sdk/bundle-windows.*`（5 DLL 进发行目录；许可证与源码获取）
-- [ ] T1.6 `make ffmpeg-sdk-windows` 幂等（`.complete` 存在即跳过）
+- [x] T1.1 **测试先行**：构建脚本固定源码 URL + sha256；篡改/缺失必须失败
+- [x] T1.2 **测试先行**：配置日志断言 `License: LGPL version 2.1 or later`；DLL 依赖只能是系统库 + 5 个库
+- [x] T1.3 **测试先行**：产物断言 5 个 DLL 齐全；不得有 `avfilter`/`avdevice`/`ffmpeg.exe`
+- [x] T1.4 实现 `tools/ffmpeg-sdk/build-windows.*`（w64devkit + NASM；可重复构建）
+- [x] T1.5 实现 `tools/ffmpeg-sdk/bundle-windows.*`（5 DLL 进发行目录；许可证与源码获取）
+- [x] T1.6 `make ffmpeg-sdk-windows` 幂等（`.complete` 存在即跳过）
 
 ## M2 解码层（desktop/media）
 
-- [ ] T2.1 **测试先行**：Windows 上仓库 mkv/avi/flv 逐帧解码（宽高、PTS 递增、像素非全零）
-- [ ] T2.2 **测试先行**：1080p H.264/HEVC/MPEG-4 解码；记录帧数/耗时/首帧尺寸
-- [ ] T2.3 **测试先行**：`ProbeSeekable` 有索引/无索引；失败后顺序播放仍可读
-- [ ] T2.4 拆分 `desktop/media` 的平台无关代码与 `link_darwin.go`/`link_windows.go`
-- [ ] T2.5 Windows cgo 链接（显式 `-l:libav*.dll.a`）；DLL 与 exe 同目录
-- [ ] T2.6 错误面：损坏容器/不支持编码 → 中文原因，不 panic
+- [x] T2.1 **测试先行**：Windows 上仓库 mkv/avi/flv 逐帧解码（宽高、PTS 递增、像素非全零）
+- [x] T2.2 **测试先行**：1080p H.264/HEVC/MPEG-4 解码；记录帧数/耗时/首帧尺寸
+- [x] T2.3 **测试先行**：`ProbeSeekable` 有索引/无索引；失败后顺序播放仍可读
+- [x] T2.4 拆分 `desktop/media` 的平台无关代码与 `link_darwin.go`/`link_windows.go`
+- [x] T2.5 Windows cgo 链接（显式 `-l:libav*.dll.a`）；DLL 与 exe 同目录
+- [x] T2.6 错误面：损坏容器/不支持编码 → 中文原因，不 panic
 
 ## M3 窗口与几何（desktop/playerwin）
 
-- [ ] T3.1 **测试先行**：CSS→物理像素换算表（100%/150%；顶部矩形不被翻转）
-- [ ] T3.2 **测试先行**：子窗口 create/show/hide/resize/close 状态机；关闭后不 panic
-- [ ] T3.3 **测试先行**：Wails 顶层 HWND 发现（唯一 `WindowClassName`）；失败给中文原因
-- [ ] T3.4 实现子窗口（`WS_CHILD|WS_VISIBLE`、`WS_EX_NOACTIVATE`、`HWND_TOP`）
-- [ ] T3.5 固定 OS 线程 + 消息循环；`WM_ERASEBKGND`/`WM_PAINT`
+- [x] T3.1 **测试先行**：CSS→物理像素换算表（100%/150%；顶部矩形不被翻转）
+- [x] T3.2 **测试先行**：子窗口 create/show/hide/resize/close 状态机；关闭后不 panic
+- [x] T3.3 **测试先行**：Wails 顶层 HWND 发现（唯一 `WindowClassName`）；失败给中文原因
+- [x] T3.4 实现子窗口（`WS_CHILD|WS_VISIBLE`、`WS_EX_NOACTIVATE`、`HWND_TOP`）
+- [x] T3.5 固定 OS 线程 + 消息循环；`WM_ERASEBKGND`/`WM_PAINT`
 - [ ] T3.6 真机验证 100%/150%、窗口缩放、全屏、页面导航隐藏；截图/像素断言
 
 ## M4 显示循环
 
-- [ ] T4.1 **测试先行**：帧槽轮转、丢帧阈值、暂停/恢复、seek 重锚（假时钟）
-- [ ] T4.2 **测试先行**：`Close` 顺序（先停解码 → 停音频 → 销毁窗口 → 释放解码器）；并发 `-race`
-- [ ] T4.3 解码/显示双线程；最多 3 个 1080p 帧缓冲；不每帧分配
-- [ ] T4.4 GDI `StretchDIBits`（BGRA、top-down、letterbox）
+- [x] T4.1 **测试先行**：帧槽轮转、丢帧阈值、暂停/恢复、seek 重锚（假时钟）
+- [x] T4.2 **测试先行**：`Close` 顺序（先停解码 → 停音频 → 销毁窗口 → 释放解码器）；并发 `-race`
+- [x] T4.3 解码/显示双线程；最多 3 个 1080p 帧缓冲；不每帧分配
+- [x] T4.4 GDI `StretchDIBits`（BGRA、top-down、letterbox）
 - [ ] T4.5 1080p 30 fps 不掉帧；切档/锁定/关窗无残留
 
 ## M5 音频与同步（waveOut）

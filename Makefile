@@ -29,7 +29,8 @@ WINDESKTOP := desktop/build/bin/safemedia.exe
 TAG     := v$(patsubst v%,%,$(VERSION))
 
 .PHONY: all build test test-l1 test-l2 test-l3 lint vet fmt clean smoke \
-        desktop desktop-windows desktop-icon desktop-icon-svg desktop-test desktop-run dist dist-windows release
+        desktop desktop-windows desktop-icon desktop-icon-svg desktop-test desktop-run dist dist-windows release \
+        ffmpeg-sdk-windows
 
 all: build
 
@@ -78,6 +79,12 @@ desktop:
 ## 首次构建约 3–5 分钟；之后只要 .sdk/ffmpeg/.complete 在就跳过。
 ffmpeg-sdk:
 	@test -f .sdk/ffmpeg/.complete || tools/ffmpeg-sdk/build.sh
+
+## Windows 最小 LGPL ffmpeg（004 / M1）：w64devkit 2.12.0 + NASM 2.16.03 + ffmpeg 7.1，
+## 固定 URL 与 sha256，产物 .sdk/ffmpeg-win（.complete 存在即跳过）。
+## 跑 Windows 的 cgo 测试前把 .sdk\ffmpeg-win\bin 放进 PATH（测试 exe 要加载 5 个 DLL）。
+ffmpeg-sdk-windows:
+	@test -f .sdk/ffmpeg-win/.complete || powershell -NoProfile -ExecutionPolicy Bypass -File tools/ffmpeg-sdk/build-windows.ps1
 
 ## 把 ffmpeg 的 dylib 装进 .app（改 install_name/rpath，见 tools/ffmpeg-sdk/bundle.sh）
 desktop-dylibs:
