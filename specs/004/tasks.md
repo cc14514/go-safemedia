@@ -72,21 +72,21 @@
 
 ## M7 打包与分发
 
-- [ ] T7.1 **测试先行**：zip 必须含 `safemedia.exe`、`safemedia-cli.exe`、5 DLL、`许可/`、`说明.txt`
-- [ ] T7.2 **测试先行**：zip ≤ 60 MB；DLL 列表精确；中文文件名 UTF-8 标志位
-- [ ] T7.3 `SAFEMEDIA_SELFTEST=1` 跑**包内** exe，加载 5 DLL 并打印版本
-- [ ] T7.4 `make desktop-windows` 改 cgo；`make dist-windows` 加 DLL/许可证/门禁
-- [ ] T7.5 包内不残留构建机绝对路径；不携带 avfilter/ffmpeg.exe
+- [x] T7.1 **测试先行**：zip 必须含 `safemedia.exe`、`safemedia-cli.exe`、5 DLL、`许可/`、`说明.txt`
+- [x] T7.2 **测试先行**：zip ≤ 60 MB；DLL 列表精确；中文文件名 UTF-8 标志位
+- [x] T7.3 `SAFEMEDIA_SELFTEST=1` 跑**包内** exe，加载 5 DLL 并打印版本
+- [x] T7.4 `make desktop-windows` 改 cgo；`make dist-windows` 加 DLL/许可证/门禁
+- [x] T7.5 包内不残留构建机绝对路径；不携带 avfilter/ffmpeg.exe
 
 ## M8 L3 与文档
 
-- [ ] T8.1 真 Wails 窗口 + 真 ffmpeg：六种容器各一次；子窗口矩形/帧非空/位置推进
+- [x] T8.1 真 Wails 窗口 + 真 ffmpeg：六种容器各一次；子窗口矩形/帧非空/位置推进
 - [ ] T8.2 1080p H.264/HEVC/MPEG-4 的 CPU/掉帧/时钟差记录到 `tests/e2e/REPORT.md`
-- [ ] T8.3 seek：有索引成功；无 Cues mkv 显示“无法拖动”且继续播放
-- [ ] T8.4 红线：目录零明文；原生路径无媒体 HTTP；`no-store` 保留
-- [ ] T8.5 人工验收清单：真实画面内容、听感、拖动/全屏手感（不得写成自动 PASS）
-- [ ] T8.6 文档：README / `docs/manual.md` / `CONTEXT.md` / `AGENTS.md` / `specs/004`
-- [ ] T8.7 新缺陷回流 AGENTS「易错点」
+- [x] T8.3 seek：有索引成功；无 Cues mkv 显示“无法拖动”且继续播放
+- [x] T8.4 红线：目录零明文；原生路径无媒体 HTTP；`no-store` 保留
+- [x] T8.5 人工验收清单：真实画面内容、听感、拖动/全屏手感（不得写成自动 PASS）
+- [x] T8.6 文档：README / `docs/manual.md` / `CONTEXT.md` / `AGENTS.md` / `specs/004`
+- [x] T8.7 新缺陷回流 AGENTS「易错点」
 
 ## 明确范围外
 

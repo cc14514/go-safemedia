@@ -7,7 +7,7 @@
 - 账户复用以太坊账户格式：BIP-39 助记词 → BIP-44 `m/44'/60'/0'/0/0` → secp256k1 → 标准 keystore v3（可用 MetaMask 等钱包打开验证）。
 - 密档 `.svid` = 156 字节定长头部 + 4 MiB 分块 AES-256-GCM（每块独立随机 nonce，可随机访问，**拖进度条不需要从头解密**）。
 - 命令行播放走 `127.0.0.1` 环回 HTTP 流给系统浏览器 `<video>`；装了 mpv 可用 `--player mpv` 作全格式逃生通道。
-- **桌面版外壳**：macOS 版自带解码器，一个窗口里播放 **mp4 / mov / webm / mkv / avi / flv**（含 Xvid、Sorenson、VP6 这类浏览器不解码的老编码）；Windows 桌面版 v0 在 WebView2 窗口里复用同一引擎，**mp4 / mov / webm 直接播**，mkv / avi / flv 暂需命令行配合 mpv。
+- **桌面版外壳**：macOS 与 Windows 版都自带解码器（内嵌最小 LGPL ffmpeg），一个窗口里播放 **mp4 / mov / webm / mkv / avi / flv**（含 Xvid、Sorenson、VP6 这类浏览器不解码的老编码）。画面走窗口内的原生子窗口、声音走系统音频，明文不落盘、不经环回。
 
 ## 威胁模型（说清楚什么防、什么不防）
 
@@ -25,7 +25,7 @@ go build -o bin/safemedia ./cmd/safemedia     # 需要 Go 1.26+（见 go.mod）
 make build
 ```
 
-**Windows（桌面版 + 命令行）**：下载 `safemedia_<版本>_windows_amd64.zip`，解压得到 `safemedia.exe`（双击打开窗口）与 `safemedia-cli.exe`（命令行）。桌面版需要 Microsoft Edge WebView2 运行时（Windows 11 自带；Windows 10 通常已随 Edge 安装）。
+**Windows（桌面版 + 命令行）**：下载 `safemedia_<版本>_windows_amd64.zip`，解压得到 `safemedia.exe`（双击打开窗口）、`safemedia-cli.exe`（命令行）与 5 个 ffmpeg DLL（必须与 exe 同目录；`许可/` 里有 LGPL 全文与「可替换 DLL」说明）。桌面版需要 Microsoft Edge WebView2 运行时（Windows 11 自带；Windows 10 通常已随 Edge 安装），不需要另装解码器或 mpv。
 
 📖 **完整使用手册见 [`docs/manual.md`](docs/manual.md)**（安装、命令详解、备份与恢复、兼容性、故障排查、FAQ）。
 
@@ -51,7 +51,7 @@ safemedia play ~/vaults/clip.svid --player mpv      # 交给 mpv（HEVC 等）
 
 **macOS 版的播放是原生的**：视频由 app 内嵌的解码器（最小 LGPL ffmpeg）解码，画面贴在同一窗口里 webview 之上的原生视图上，声音走系统音频渲染器、两边共用一个时钟（音画同步）。所以 mkv / avi / flv 与浏览器不解码的老编码都能播，**不需要装 mpv**；控制条（播放/暂停、进度条、音量、全屏、空格/←/→）是自绘的，常驻画面下方、不压画面。没有索引的 mkv（缺 Cues）会提示「无法拖动进度，只能顺序播放」——顺序播放不受影响。
 
-**Windows 桌面版 v0 的播放走 WebView2**：页面仍是同一个引擎，媒体由 `127.0.0.1` 环回流交给 Chromium 的 `<video>`。因此 **mp4 / mov / webm 可直接在窗口里播**；**mkv / avi / flv 暂不支持**（原生解码器只移植了 macOS）。这些格式仍可先用命令行 `safemedia-cli.exe play <密档> --player mpv` 播放。窗口、登录、账户管理、封存面板与目录树与 macOS 版完全相同。
+**Windows 桌面版的播放同样是原生的**（004 起）：同一个 Wails 窗口里由 cgo 链接的内嵌 ffmpeg（5 个 DLL 与 exe 同目录）解码，画面用 GDI `StretchDIBits` 画在 webview 之上的 `WS_CHILD` 子窗口里，声音走 waveOut，音频播放位置作为主时钟驱动视频；没有音轨或音频设备不可用时退回 QPC 节拍器并在页面写明原因。因此 **六种容器与老编码都能直接播**，不需要 mpv。没有索引的 mkv（缺 Cues）与 flv 会禁用进度条并提示「无法拖动进度，只能顺序播放」。窗口、登录、账户管理、封存面板与目录树与 macOS 版完全相同。
 
 登录页会在**下拉框里列出本机所有账户**（`~/.safemedia/*.json` 与 `~/.safemedia/accounts/*.json`；每项显示文件名 + 地址短形式），**必须选对账户并输入该账户的口令**才能解锁——选错账户不会解密任何内容，只会提示「口令错误或与所选账户不匹配」。
 
@@ -64,7 +64,7 @@ safemedia play ~/vaults/clip.svid --player mpv      # 交给 mpv（HEVC 等）
    xattr -dr com.apple.quarantine /path/to/safemedia.app
    ```
 
-   然后重新双击即可。（首版不做签名与公证，仅 Apple Silicon。**Intel Mac / Linux 请从源码构建**；**Windows 用 `safemedia_<版本>_windows_amd64.zip`**（桌面 + 命令行）——Wails v2 的 Windows 后端纯 Go、无 cgo，见下。）
+   然后重新双击即可。（首版不做签名与公证，仅 Apple Silicon。**Intel Mac / Linux 请从源码构建**；**Windows 用 `safemedia_<版本>_windows_amd64.zip`**（桌面 + 命令行）——Windows 桌面版用 cgo 内嵌解码器，见下。）
 
 **从源码构建**（桌面外壳需要 `wails` CLI 与 Xcode 命令行工具，不需要 Node）：
 
@@ -83,11 +83,14 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o safemedia.exe ./cmd/safemedi
 CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o safemedia-linux ./cmd/safemedia
 ```
 
-Windows 桌面外壳（`wails` CLI，仍不需要 Node 或 mingw）：
+Windows 桌面版（`wails` CLI + cgo；需要在 Windows 上构建，不能交叉编译）：
 
 ```sh
-cd desktop && wails build -s -platform windows/amd64   # -> desktop/build/bin/safemedia.exe
+make ffmpeg-sdk-windows   # 首次从源码构建最小 LGPL ffmpeg 7.1 -> .sdk/ffmpeg-win（.complete 存在即跳过）
+make dist-windows VERSION=1.0.0   # wails + cgo + 5 DLL + 许可/ + 说明.txt -> dist/...zip（60MB 门禁）
 ```
+
+构建机需要 `gcc`（w64devkit 或 MSYS2/mingw）在 `PATH` 里，以及 `wails` v2.16.0；`make dist-windows` 会跑包内 `SAFEMEDIA_SELFTEST=1 safemedia.exe` 验证 DLL 真能从发行目录加载。
 
 **看哪个库**：打开后**在界面里选** —— 索引页点「选择密档库（换扫描目录）…」，像文件浏览器一样逐级进入目录（面包屑、上级、每个子目录显示直含密档数），点「使用此目录作为库根」立即按该目录的子目录结构重扫并展示；选择会被记住（写入 `~/.safemedia/desktop.json`），下次启动仍用它。
 
@@ -109,7 +112,7 @@ cd desktop && wails build -s -platform windows/amd64   # -> desktop/build/bin/sa
 
 ```sh
 make dist VERSION=1.0.0      # -> dist/safemedia_1.0.0_darwin-arm64.zip（.app + CLI）
-make dist-windows VERSION=1.0.0   # -> dist/safemedia_1.0.0_windows_amd64.zip（桌面 + CLI）
+make dist-windows VERSION=1.0.0   # -> dist/safemedia_1.0.0_windows_amd64.zip（桌面 + CLI + 5 DLL + 许可/）
 make release VERSION=1.0.0   # 上传到 GitHub Release（需 gh 已登录）
 ```
 

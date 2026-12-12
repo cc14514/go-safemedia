@@ -22,14 +22,15 @@ make vet fmt smoke  # go vet ./... / gofmt -l -w . / ./bin/safemedia --help
 go test ./internal/vault -run TestSealOpen   # 跑单个包 / 单个测试
 go test -race ./internal/play/...            # 门控/锁定改动后必跑（清密钥与解密读的竞争）
 
-# 桌面外壳与分发（macOS/arm64 原生播放；Windows x64 桌面版 v0 走 WebView2 + CLI）
+# 桌面外壳与分发（macOS / Windows x64 都是原生播放：内嵌 ffmpeg + 原生显示/音频）
 make ffmpeg-sdk                    # 从源码构建最小 LGPL ffmpeg -> .sdk/ffmpeg（首次 3–5 分钟；.complete 存在即跳过）
+make ffmpeg-sdk-windows            # Windows 版同一套源码构建 -> .sdk/ffmpeg-win（w64devkit + NASM）
 make desktop                       # 先 ffmpeg-sdk，再 wails build -s，再打图标/装 dylib/重签 -> desktop/build/bin/safemedia.app
                                    # 末步自动跑 desktop-icon：sips+iconutil 重做 .icns 并重新自签
 make desktop-icon-svg              # 只在改图标时用：由 build/appicon.svg 渲染 1024 的 appicon.png（无头 Chrome）
 make desktop-test                  # 只跑外壳相关单测，不需要 wails CLI
 make dist VERSION=1.0.0            # -> dist/safemedia_<ver>_darwin-arm64.zip（.app + CLI + 说明.txt）
-make dist-windows VERSION=1.0.0    # -> dist/safemedia_<ver>_windows_amd64.zip（safemedia.exe 桌面版 + safemedia-cli.exe + 说明）
+make dist-windows VERSION=1.0.0    # -> dist/safemedia_<ver>_windows_amd64.zip（exe 桌面版 + CLI + 5 DLL + 许可/ + 说明；60MB 门禁；需 Windows+gcc+cgo）
 make release VERSION=1.0.0         # gh release create/upload（需 gh 已登录）
 
 # L3 真实样本（fetch-samples.sh 需联网下载 4 个样本）
@@ -49,19 +50,19 @@ internal/seal/       collect.go 输入展开（CLI 与页面共用）/ queue.go 
 internal/cli/        cobra 命令（中文输出）、prompt.go 交互、exit.go 退出码
 internal/version/    构建时注入的版本号（CLI 与外壳共用，见 Makefile 的 LDFLAGS）
 internal/desktopcfg/ 外壳的目标解析（启动参数 > desktop.json > 默认库）、账户发现（accounts.go）与配置读写
-desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（darwin：NativePlayer → desktop/player；非 darwin：native_stub.go 返回 nil → 浏览器播放）、selftest_darwin.go / selftest_nondarwin.go
+desktop/             Wails v2 外壳：main.go（接线 + 原生拖放）、sealer.go（封存队列工厂）、picker.go（系统选择对话框）、native.go（darwin → desktop/player；windows+cgo → desktop/playerwin；其它 → native_stub.go 返回 nil → 浏览器播放）、selftest_darwin.go / selftest_nondarwin.go / selftest_windows_cgo.go
 desktop/media/       ffmpeg cgo 封装（darwin 与 windows，解密逻辑共用；cgo 参数分在 link_darwin.go / link_windows.go）：demux+decode、自定义 AVIO（io.ReaderAt）、ProbeSeekableFile
 desktop/player/      原生播放会话（全部文件 `//go:build darwin`）：解码循环 + AVSampleBufferDisplayLayer/AudioRenderer/Synchronizer；player.m 是 Objective-C 视图层
 desktop/playerwin/   Windows 原生播放面（windows+cgo，specs/004）：Win32 WS_CHILD 子窗口 + GDI StretchDIBits 出帧 + 帧环/节拍器；geom.go 的 ScaleCSS 是 CSS→物理像素（左上原点，不翻转）
-tools/ffmpeg-sdk/    build.sh / bundle.sh（macOS：源码构建最小 LGPL ffmpeg 到 .sdk/ffmpeg，dylib 进 .app、改 @rpath、重签）；build-windows.ps1 / bundle-windows.ps1 / win-common.ps1（Windows：w64devkit 2.12.0 + NASM 2.16.03 构建到 .sdk/ffmpeg-win）
+tools/ffmpeg-sdk/    build.sh / bundle.sh（macOS：源码构建最小 LGPL ffmpeg 到 .sdk/ffmpeg，dylib 进 .app、改 @rpath、重签）；build-windows.ps1 / bundle-windows.ps1 / win-common.ps1（Windows：w64devkit 2.12.0 + NASM 2.16.03 构建到 .sdk/ffmpeg-win）；build-desktop-windows.ps1（wails+cgo 构建 exe）/ dist-windows.ps1（发行包 + 包内 selftest + 体积门禁 + zip + sha256）
 tools/ziputf8/       给发行 zip 的非 ASCII 文件名补 UTF-8 标志位（ditto 不置位，unzip 会解成乱码）
 tools/zipdist/       把发行目录打成 zip（保留顶层目录；Go archive/zip 自动置 UTF-8 标志）
-tools/wine2e/        Windows 端到端夹具（windows+cgo）：真 Wails 窗口里登录→播放 mkv/avi/flv→暂停/seek/音量→锁定→关窗，截图与日志写 %TEMP%，不入库
+tools/wine2e/        Windows 端到端夹具（windows+cgo）：真 Wails 窗口里登录→播放六种容器（mp4/mov/webm + 仓库 mkv/avi/flv）→暂停/seek/音量→锁定→关窗，截图、e2e.log 与 summary.json 写 %TEMP%，不入库
 tools/winsoak/       Windows 音频主时钟实跑（windows+cgo）：屏幕外窗口连续播 600 s，记录帧数与「媒体时间 vs 墙钟」漂移，日志写 %TEMP%
                      frontend/dist/index.html（引导页，**源码**，别被忽略）+ build/appicon.svg+png（应用图标源，**源码**）
                      build/bin|darwin|windows|icon.iconset 是构建输出（.gitignore 只忽略这些）
 tests/integration/   L2 黑盒/灰盒（进程内执行 CLI；desktop_flow_test.go 覆盖外壳链路）
-tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
+tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh + report_004_windows.md（004 段模板，REPORT.md 生成时并入）
 ```
 
 ## 硬约束（改代码前先读）
@@ -135,6 +136,10 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 22. **flv 的 `av_seek_frame` 会「成功」地回到开头**：flv 无索引，seek 不报错但下一包 pts=0，`ProbeSeekableFile` 的一次性解码器会把它当成可跳。别为这个改 `Decoder.Seek`（会改 macOS 行为），引擎侧对 flv 的 seek 只能靠容器白名单或后续加的真索引判断；E2E 的 seek 验收只用 avi。
 23. **引擎从不调 `SetHidden`，原生播放面必须默认可视**：`/player/rect` 只做定位，不负责显隐；Windows 子窗口构造函数里若先 `SetVisible(false)`，真窗口里永远不出画（M4 的遗留 bug，测试用离屏截图看不出来，真 Wails 窗口才暴露）。构造时保持可见（0×0 或屏幕外定位都不会闪）。
 24. **seek 之后立刻开声会把 waveOut 饿死约 200 ms**：`av_seek_frame` 后解码器要重新读包，先到的常常是视频关键帧，音频队列在 80 ms 设备缓冲之外没有余量。实测 flv 每次 seek 丢 ~0.20 s、avi ~0.04 s（探针在 position=0.000 处记录设备空转）；连续播放本身不漂移（60 s 真实设备静音喂数据速率 0.9997、零空转）。试过「攒够 160 ms 再写第一块」——会与视频帧环互锁：解码线程等环空、时钟等音频、音频等解码，画面位置永远停在 0。要修就在解码侧预取（seek 时先喂音频、视频帧暂存或丢弃），别在 `tick` 里推迟首写。
+25. **flv 的 ProbeSeekable 已按容器判定为不可跳**（第 22 条的历史问题）：`Decoder.ProbeSeekable` 先看解封装器名字，`flv*` 直接返回 false；`TestProbeSeekable` 的 `flv.flv → false` 用例钉住。这是共享代码，macOS 行为同样收紧，符合 004 §2.6 的「无索引就禁用进度条」。
+26. **Windows 桌面版构建必须 cgo + gcc，PATH 顺序要对**：`wails build` 用 `gcc` 编译 cgo；`.sdk\ffmpeg-win\bin` 要在 PATH 里，测试 exe 才能加载 5 个 DLL。构建入口是 `tools/ffmpeg-sdk/build-desktop-windows.ps1`（`make desktop-windows`）与 `dist-windows.ps1`（`make dist-windows`）。不能像 002 时代那样「纯 Go 交叉编译」。
+27. **PS 5.1 调 GUI 子进程必须用 `Start-Process -Wait -PassThru`**：`& safemedia.exe` 不会等 GUI 进程结束，也拿不到真实退出码。`dist-windows.ps1` 的包内 selftest 靠 `-PassThru` 的 `ExitCode` 判定；另见第 19 条，含中文的 `.ps1` 必须 UTF-8 带 BOM。
+28. **发行文本不许带构建机路径**：`说明.txt` / `许可/` 由脚本生成，`dist_zip_test.go` 断言文本里没有 `C:\Users\`、`orca\workspaces`、`AppData\Local\Temp`；同一测试在 Windows 上把 zip 解到临时目录、只从发行目录跑 `SAFEMEDIA_SELFTEST=1 safemedia.exe`，证明 DLL 是包内加载而不是开发机 PATH 命中。
 
 ## 桌面外壳（`desktop/`，specs/002）
 
@@ -149,7 +154,7 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 - **封存不覆盖已存在的密档**：`vault.SealOptions{Overwrite:false}` 用 `O_EXCL` 在写第一个字节之前判定（`ErrTargetExists`）；CLI 仍走 `SealFileWithProgress`（默认覆盖，语义不变）。取消/失败清理半成品（其中不含明文）。
 - **创建账户的助记词只出现一次**：`Create` 生成账户 → 助记词只在内存 challenge 里（`putChallenge`）→ 复述抽查通过后才 `ConfirmCreate` 写盘；助记词**从不预写盘**（cli 也是这个顺序），`CancelCreate` 丢弃。抽查失败可重抄，口令与助记词不回显到页面。账户管理页响应头同样 `no-store`，webview 不留缓存。
 - **库根在页面里可换**（US7）：索引页 → `/library` 目录选择页（逐级浏览 + 每目录直含密档数）→ `POST /library` → `SetRoot` 规范路径、重扫、原子替换 root/tree/byID/order（`id` 重新分配）→ 回调 `LibraryOptions.OnLibraryChange`（外壳写 `desktop.json` 并保留 account 字段；CLI 不传该回调，选择只对本次会话有效）。非法路径**不改动任何状态**、在页面内显示中文原因；`~` 会展开、相对路径规范为绝对路径。锁定态一律回登录页（不枚举本机目录）。
-- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。macOS 桌面版为 arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。Windows 用 `make dist-windows`：`desktop-windows`（`wails build -s -platform windows/amd64`，**Wails v2 的 Windows 后端纯 Go、不需要 cgo/gcc**）产出 `safemedia.exe`，再纯 Go 编译 `safemedia-cli.exe`，连同 `说明.txt` + `LICENSE` 打成 zip。
+- 分发：`make desktop`（含图标 `.icns` 重做与重新自签）→ `make dist`（`.app` + CLI + 说明打成 zip）→ `make release`（`gh`）。macOS 桌面版为 arm64、不签名不公证；arm64 上 Go 自动 ad-hoc 签名，用户只需 `xattr -dr com.apple.quarantine`。发版前可跑 `codesign --verify --deep --strict desktop/build/bin/safemedia.app` 确认签名仍然有效。Windows 用 `make dist-windows`（在 Windows 主机上跑，需 `gcc` 在 PATH）：`build-desktop-windows.ps1` 用 `wails build -s -platform windows/amd64` + cgo 产出 `safemedia.exe`，再纯 Go 编译 `safemedia-cli.exe`，`bundle-windows.ps1` 装 5 个 DLL 与 `许可/`，`说明.txt` 由脚本生成，包内 selftest 通过后 `tools/zipdist` 打 zip（60MB 门禁）并打印 sha256。
 - **明文红线在 webview 缓存上已验证**：WKWebView 用持久化数据仓库（`~/Library/Caches/<bundle-id>/WebKit`、`~/Library/WebKit/<bundle-id>`），但它尊重 `Cache-Control: no-store`——对照实验（可缓存对照有残留、引擎 `no-store` 响应与真实 mp4 流零残留）见 `tests/e2e/REPORT.md` 的 002 段。**改播放页/媒体响应头时不得去掉 `no-store`。**
 
 ## 本机环境（opencode 网关）
@@ -163,6 +168,6 @@ tests/e2e/           L3 端到端 + REPORT.md + fetch-samples.sh
 ## 交付门禁
 
 - `make test`（L1+L2）全绿；`make test-l3` 生成 `tests/e2e/REPORT.md` 且**全 PASS**（优先带真实样本跑）。
-- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`；Windows 桌面 + 命令行包用 `make dist-windows VERSION=x.y.z`。Windows 桌面版 v0 的播放走 WebView2（mp4/mov/webm），mkv/avi/flv 需 CLI + mpv；Windows 签名与公证不在首版范围。
+- 发版用 `make dist VERSION=x.y.z` 产出可双击运行的 `.app`；Windows 桌面 + 命令行包用 `make dist-windows VERSION=x.y.z`（cgo + 5 DLL，包内自带六容器原生播放，不需要 mpv）。Windows 签名与公证不在首版范围。
 - 用户可见行为/命令/退出码变化 → 同步更新 `docs/manual.md`。
 - 新缺陷 → 记录根因/影响范围/修复文件，**回流本文件「易错点」**；构建/测试/结构/约定变化 → 同步本文件与 `specs/001/*.md`。

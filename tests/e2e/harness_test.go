@@ -92,7 +92,7 @@ func writeReport() error {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# go-safemedia — L3 E2E 报告（001 密档播放 · 002 桌面外壳 · 003 原生播放面）\n\n")
+	fmt.Fprintf(&b, "# go-safemedia — L3 E2E 报告（001 密档播放 · 002 桌面外壳 · 003 原生播放面 · 004 Windows 原生播放面）\n\n")
 	fmt.Fprintf(&b, "- 生成时间：%s\n", meta.Started.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(&b, "- 运行环境：%s/%s · %s\n", runtime.GOOS, runtime.GOARCH, runtime.Version())
 	if u, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
@@ -167,6 +167,13 @@ func writeReport() error {
 	fmt.Fprintf(&b, "  → 零残留\n")
 	fmt.Fprintf(&b, "结论：缓存总占用 ≈ 对照响应体积，密档数据一个字节未落盘 → 无需改用非持久化数据仓库。\n")
 	fmt.Fprintf(&b, "```\n")
+
+	// 004 段是 Windows 真窗口 E2E 的实测结果，单独放在段文件里，方便与 macOS 报告并存。
+	if frag, err := os.ReadFile("report_004_windows.md"); err == nil {
+		fmt.Fprintf(&b, "\n%s", frag)
+	} else {
+		fmt.Fprintf(&b, "\n## 004 Windows 原生播放面\n\n（缺少 report_004_windows.md：%v）\n\n", err)
+	}
 
 	fmt.Fprintf(&b, "\n## 待人工验证（需真实样本 / 人眼 / 外部设备）\n\n")
 	fmt.Fprintf(&b, "以下项需要真实素材或人工观察，自动化无法替代；请逐项勾选后再交付：\n\n")

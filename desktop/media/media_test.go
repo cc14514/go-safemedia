@@ -217,6 +217,10 @@ func TestProbeSeekable(t *testing.T) {
 		{"mkv_cues.mkv", true},
 		{"avi.avi", true},
 		{"mkv.mkv", false}, // 没有 Cues
+		// flv 没有全局索引：av_seek_frame 不报错，但下一帧还是从 0 开始。
+		// 004 实测过「seek 成功却回到开头」，探测必须认出来，否则页面会给出
+		// 一个拖了没反应的进度条。
+		{"flv.flv", false},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {

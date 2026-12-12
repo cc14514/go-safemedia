@@ -2,6 +2,12 @@ SHELL := /bin/bash
 BIN   := bin/safemedia
 PKG   := ./...
 
+# Windows 上 /bin/bash 不存在；w64devkit（含 make）自带 sh/bash，直接按名字找。
+# macOS 仍用 /bin/bash，行为不变。
+ifeq ($(OS),Windows_NT)
+SHELL := bash
+endif
+
 # 版本号唯一来源：internal/version/version.go 的 var Version。
 VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"$$/\1/p' internal/version/version.go)
 LDFLAGS := -X github.com/cc14514/go-safemedia/internal/version.Version=$(VERSION)
@@ -15,13 +21,13 @@ ICONSET := desktop/build/icon.iconset
 # 图标源 SVG → PNG 用无头 Chrome（L3 已依赖它）；macOS 无内置 SVG 光栅化器（sips 不支持 SVG）。
 CHROME  ?= /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 
-# 桌面分发：macOS 用原生播放面；Windows v0 用 WebView2 浏览器播放。
-# 见 specs/002/spec.md 的 Scope。
+# 桌面分发：macOS 与 Windows 都用原生播放面（004 起 Windows 内嵌 ffmpeg）。
+# 见 specs/002/spec.md 与 specs/004/spec.md 的 Scope。
 DIST    := dist
 ARCH    := darwin-arm64
 PKGNAME := safemedia_$(VERSION)_$(ARCH)
-# Windows 桌面包（safemedia.exe + safemedia-cli.exe）。Wails v2 的 Windows
-# 后端纯 Go（WebView2 由 go-webview2 加内嵌的 WebView2Loader.dll），不需要 cgo。
+# Windows 桌面包（safemedia.exe + safemedia-cli.exe + 5 个 DLL + 许可/）。
+# 004 起桌面版带原生播放面，必须 cgo + gcc（在 Windows 上构建，不能交叉编译）。
 WINARCH := windows-amd64
 WINPKGNAME := safemedia_$(VERSION)_$(WINARCH)
 WINDESKTOP := desktop/build/bin/safemedia.exe
@@ -124,12 +130,10 @@ desktop-icon-svg:
 desktop-test:
 	go test ./desktop/... ./internal/desktopcfg/...
 
-## 构建 Windows 桌面外壳（WebView2）。Windows 后端纯 Go，无需 cgo/gcc；
-## 非 darwin 平台不注入 NativePlayer，播放自动走引擎的 127.0.0.1 + <video>。
+## 构建 Windows 桌面版（Wails + cgo + 内嵌 ffmpeg 原生播放面）。
+## 需要：w64devkit/MSYS2 的 gcc 在 PATH、.sdk/ffmpeg-win 已构建、wails v2.16.0。
 desktop-windows:
-	@command -v $(WAILS) >/dev/null 2>&1 || { \
-	  echo "缺少 wails CLI。安装：go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0"; exit 1; }
-	cd desktop && $(WAILS) build -s -platform windows/amd64 -ldflags "$(LDFLAGS) -w -s"
+	powershell -NoProfile -ExecutionPolicy Bypass -File tools/ffmpeg-sdk/build-desktop-windows.ps1 -Version $(VERSION)
 
 ## 打包后的启动自检：只验证 dyld 能从包内 @rpath 加载 5 个 ffmpeg 库（不开窗口）。
 ## 这是「包能跑」唯一能自动化的那一层；画面内容靠人眼验收。
@@ -190,56 +194,12 @@ dist: desktop
 	@shasum -a 256 $(DIST)/$(PKGNAME).zip
 	@du -h $(DIST)/$(PKGNAME).zip
 
-## Windows 桌面包（Wails GUI + 命令行；纯 Go、无 cgo，可在 macOS/Linux 交叉编译）
+
+## Windows 发行包（桌面版 + 命令行 + 5 DLL + 许可/ + 说明.txt），必须在本机 Windows 构建。
 ##   make dist-windows VERSION=1.0.0
-##   -> dist/safemedia_1.0.0_windows_amd64.zip
-##      （safemedia.exe + safemedia-cli.exe + 说明.txt + LICENSE）
-dist-windows:
-	rm -rf $(DIST)/$(WINPKGNAME)
-	mkdir -p $(DIST)/$(WINPKGNAME)
-	@$(MAKE) --no-print-directory desktop-windows
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-	  -ldflags "$(LDFLAGS) -w -s" -o $(DIST)/$(WINPKGNAME)/safemedia-cli.exe ./cmd/safemedia
-	cp $(WINDESKTOP) $(DIST)/$(WINPKGNAME)/safemedia.exe
-	cp LICENSE $(DIST)/$(WINPKGNAME)/LICENSE
-	printf '%s\n' \
-	  'go-safemedia $(VERSION) — windows-amd64（桌面版 + 命令行）' \
-	  '' \
-	  '包含：' \
-	  '  safemedia.exe       桌面版（双击打开窗口；需要 Microsoft Edge WebView2 运行时，Windows 11 自带）' \
-	  '  safemedia-cli.exe   命令行（封存/建账户/播放）' \
-	  '  LICENSE             本源代码的许可证' \
-	  '' \
-	  '首次使用（桌面版）：' \
-	  '  1) 双击 safemedia.exe，点「账户管理 → 创建账户」（当场显示助记词，请离线抄写）' \
-	  '  2) 点索引页工具栏「封存」→「选择视频文件…／选择文件夹…」，或把视频文件拖进窗口' \
-	  '  3) 回到登录页，选对账户并输入口令，解锁后点选播放' \
-	  '' \
-	  'Windows 桌面版播放能力：' \
-	  '  - mp4 / mov / webm：窗口内直接播放（WebView2 是 Chromium 内核）' \
-	  '  - mkv / avi / flv：Windows 桌面版暂不支持（原生解码器尚未移植）' \
-	  '  - 这些格式可用命令行配合 mpv：safemedia-cli.exe play <密档> --player mpv' \
-	  '' \
-	  '命令行快速上手（在 PowerShell 或 cmd 里执行）：' \
-	  '  1) safemedia-cli.exe account create' \
-	  '     生成 12 词助记词并要求抄写复述；账户文件默认在 %USERPROFILE%\.safemedia\keystore.json' \
-	  '  2) safemedia-cli.exe seal D:\Videos\a.mp4 -o D:\Vaults\a.mp4.svid' \
-	  '     也可以给目录：safemedia-cli.exe seal D:\Videos -o D:\Vaults（递归，保留子目录）' \
-	  '  3) safemedia-cli.exe play D:\Vaults\a.mp4.svid' \
-	  '     起 127.0.0.1 环回服务并用系统默认浏览器播放；装了 mpv 可加 --player mpv' \
-	  '     目录也行：safemedia-cli.exe play D:\Vaults' \
-	  '' \
-	  '注意：' \
-	  '  - Windows 下请写完整路径或相对路径；cmd/PowerShell 不会把 ~ 展开后传给程序。' \
-	  '  - 明文只在内存与本机 127.0.0.1 环回里，不落盘；完全离线、无 DRM。' \
-	  '  - 桌面版的库根可在界面里「选择密档库」更换，选择会记住。' \
-	  > $(DIST)/$(WINPKGNAME)/说明.txt
-	rm -f $(DIST)/$(WINPKGNAME).zip
-	go run ./tools/zipdist $(DIST)/$(WINPKGNAME) $(DIST)/$(WINPKGNAME).zip
-	@# Go 的 archive/zip 会对非 ASCII 名自动置 bit 11；再用既有补位工具核对一遍。
-	go run ./tools/ziputf8 $(DIST)/$(WINPKGNAME).zip
-	@echo "▶ 产物：$(DIST)/$(WINPKGNAME).zip"
-	@shasum -a 256 $(DIST)/$(WINPKGNAME).zip
+##   -> dist/safemedia_1.0.0_windows_amd64.zip（体积门禁 60MB，末尾打印 sha256）
+dist-windows: ffmpeg-sdk-windows
+	powershell -NoProfile -ExecutionPolicy Bypass -File tools/ffmpeg-sdk/dist-windows.ps1 -Version $(VERSION)
 
 ## 发布到 GitHub Release（需 gh 已登录；自动创建/复用 $(TAG) 标签）
 ## 发行说明：默认由 gh 生成；要手写就传 NOTES=docs/releases/v$(VERSION).md

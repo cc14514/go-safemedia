@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -383,6 +384,8 @@ func ProbeSeekableFile(r io.ReaderAt, size int64) bool {
 // ProbeSeekable 探测能否跳转（用于打开后立刻决定进度条是否可用）：
 // 往中间跳一次再跳回 0。有索引时只是读一个 cluster，很快；
 // 没有 Cues 的 mkv 会立刻失败，于是不必等用户拖了才报错。
+// flv 没有全局索引，av_seek_frame 不报错却把位置留在开头（下一帧 PTS 仍是 0），
+// 直接按容器判定为不可跳转。
 func (d *Decoder) ProbeSeekable() bool {
 	if d.fmt == nil {
 		return false
@@ -390,14 +393,27 @@ func (d *Decoder) ProbeSeekable() bool {
 	if d.info.Duration <= 0 {
 		return false
 	}
+	if strings.HasPrefix(d.formatName(), "flv") {
+		return false
+	}
 	mid := d.info.Duration / 2
+	ok := true
 	if err := d.Seek(mid); err != nil {
-		return false
+		ok = false
 	}
+	// 无论探测结果如何都要回到开头：调用方可能拿这个解码器直接开播。
 	if err := d.Seek(0); err != nil {
-		return false
+		ok = false
 	}
-	return true
+	return ok
+}
+
+// formatName 返回解封装器名字（flv、matroska,webm、avi、mov,mp4,m4a,3gp,3g2,mj2 …）。
+func (d *Decoder) formatName() string {
+	if d.fmt == nil || d.fmt.iformat == nil || d.fmt.iformat.name == nil {
+		return ""
+	}
+	return C.GoString(d.fmt.iformat.name)
 }
 
 // reset 重建解封装器与解码器（保留 handle 与读取器），用于跳转失败后的恢复。

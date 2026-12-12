@@ -15,12 +15,12 @@ import (
 	"github.com/cc14514/go-safemedia/internal/version"
 )
 
-// selfTest 在 Windows 包内做启动自检：用临时目录起与正式启动相同的引擎接线，
+// engineSelfTest 做启动自检：用临时目录起与正式启动相同的引擎接线，
 // 请求登录页并确认返回 200，然后关停。它不开窗口、不碰用户账户与密档。
 //
 // 用法：$env:SAFEMEDIA_SELFTEST=1; .\safemedia.exe
 // GUI 子系统没有可见控制台，调用方以退出码判定结果。
-func selfTest() int {
+func engineSelfTest() int {
 	home, err := os.MkdirTemp("", "safemedia-selftest-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "[selftest] ✗ 创建临时目录失败：", err)

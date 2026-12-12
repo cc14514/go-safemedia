@@ -4,11 +4,11 @@
 // 它准备临时账户与密档库，启动真正的 safemedia.exe（Wails 窗口），通过 127.0.0.1
 // 的 HTTP 接口解锁并驱动播放，再用 Win32 找到视频子窗口截屏。
 //
-// 用法（先 go build -tags desktop,production ./desktop）：
+// 用法（先构建桌面版；-samples 指向含 mp4/mov/webm 的目录，缺省用 SAFEMEDIA_E2E_SAMPLES）：
 //
-//	go run ./tools/wine2e -exe 临时目录/safemedia.exe
+//	go run ./tools/wine2e -exe dist/safemedia_1.0.0_windows_amd64/safemedia.exe -samples %TEMP%\sm-e2e-samples
 //
-// 证据（截图、日志）写在 -work 目录（默认 %TEMP%/safemedia-e2e），不写入仓库。
+// 证据（截图、日志、summary.json）写在 -work 目录（默认 %TEMP%/safemedia-e2e），不写入仓库。
 package main
 
 /*
@@ -91,6 +91,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -99,6 +100,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -140,6 +142,7 @@ func main() {
 func run() error {
 	exe := flag.String("exe", "", "safemedia.exe 路径")
 	work := flag.String("work", filepath.Join(os.TempDir(), "safemedia-e2e"), "工作目录（截图与日志）")
+	samplesDir := flag.String("samples", os.Getenv("SAFEMEDIA_E2E_SAMPLES"), "额外样本目录（mp4/mov/webm；也可用 SAFEMEDIA_E2E_SAMPLES）")
 	flag.Parse()
 	if *exe == "" {
 		return errors.New("必须用 -exe 指定 safemedia.exe")
@@ -175,12 +178,28 @@ func run() error {
 	if err := account.SaveKeystoreWithPassphrase(keystore, acct, []byte(pass), 1<<14); err != nil {
 		return err
 	}
-	samples := []string{"mkv.mkv", "avi.avi", "flv.flv"}
-	for _, name := range samples {
-		src := filepath.Join("desktop", "media", "testdata", name)
-		dst := filepath.Join(lib, name+".svid")
+	type sampleFile struct{ name, path string }
+	samples := []sampleFile{
+		{"mkv.mkv", filepath.Join("desktop", "media", "testdata", "mkv.mkv")},
+		{"avi.avi", filepath.Join("desktop", "media", "testdata", "avi.avi")},
+		{"flv.flv", filepath.Join("desktop", "media", "testdata", "flv.flv")},
+	}
+	if *samplesDir != "" {
+		for _, ext := range []string{".mp4", ".mov", ".webm"} {
+			matches, _ := filepath.Glob(filepath.Join(*samplesDir, "*"+ext))
+			if len(matches) == 0 {
+				log.printf("样本目录里没有 %s，跳过该容器（L3 报告会标注未覆盖）", ext)
+				continue
+			}
+			sort.Strings(matches)
+			samples = append(samples, sampleFile{filepath.Base(matches[0]), matches[0]})
+		}
+	}
+	for _, s := range samples {
+		src := s.path
+		dst := filepath.Join(lib, s.name+".svid")
 		if _, err := vault.SealFile(src, dst, &acct.PrivateKey().PublicKey); err != nil {
-			return fmt.Errorf("封存 %s：%w", name, err)
+			return fmt.Errorf("封存 %s：%w", s.name, err)
 		}
 	}
 	log.printf("已准备账户与 %d 份密档（库 %s）", len(samples), lib)
@@ -236,22 +255,24 @@ func run() error {
 	}
 
 	seen := map[string]bool{}
+	var results []checkResult
 	for _, id := range ids {
-		name, err := openAndCheck(client, engineURL, hwnd, id, *work, log)
+		res, err := openAndCheck(client, engineURL, hwnd, id, *work, log)
 		if err != nil {
 			return err
 		}
-		seen[name] = true
+		seen[res.Name] = true
+		results = append(results, res)
 		if err := closeSession(client, engineURL, hwnd); err != nil {
 			return err
 		}
 	}
 	for _, s := range samples {
-		if !seen[s] {
-			return fmt.Errorf("没有验证到 %s", s)
+		if !seen[s.name] {
+			return fmt.Errorf("没有验证到 %s", s.name)
 		}
 	}
-	log.printf("三份密档都在真窗口里播放、暂停/继续、seek 验证完成")
+	log.printf("%d 份密档都在真窗口里播放、暂停/继续、seek 验证完成", len(samples))
 
 	resp := mustPost(client, engineURL+"/lock")
 	resp.Body.Close()
@@ -294,6 +315,9 @@ func run() error {
 		return errors.New("进程退出后端口仍在监听：" + hostPort)
 	}
 	log.printf("关窗后进程退出、端口 %s 不再监听", hostPort)
+	if err := writeSummary(*work, *exe, results); err != nil {
+		return err
+	}
 	log.printf("E2E 全部通过（证据目录 %s）", *work)
 	return nil
 }
@@ -403,17 +427,40 @@ func state(client *http.Client, base string) (playerState, error) {
 	return st, err
 }
 
-func openAndCheck(client *http.Client, base string, hwnd uintptr, id, work string, log *logger) (string, error) {
+type pixelStats struct {
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	NonBlackPct float64 `json:"non_black_pct"`
+	MeanLuma    float64 `json:"mean_luma"`
+	StdLuma     float64 `json:"std_luma"`
+}
+
+type checkResult struct {
+	Name       string     `json:"name"`
+	Duration   float64    `json:"duration"`
+	Seekable   bool       `json:"seekable"`
+	StartPos   float64    `json:"start_position"`
+	PauseDrift float64    `json:"pause_drift_seconds"`
+	ResumePos  float64    `json:"resume_position"`
+	SeekTarget float64    `json:"seek_target,omitempty"`
+	SeekPos    float64    `json:"seek_position,omitempty"`
+	Pixels     pixelStats `json:"pixels"`
+	Screenshot string     `json:"screenshot"`
+}
+
+// openAndCheck 打开一份密档、把视频面摆进主窗口并真播，验证暂停/继续、seek 与音量。
+func openAndCheck(client *http.Client, base string, hwnd uintptr, id, work string, log *logger) (checkResult, error) {
+	res := checkResult{}
 	payload, _ := json.Marshal(map[string]string{"id": id})
 	resp, err := client.Post(base+"/play/open", "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return res, err
 	}
 	opened := playerState{}
 	_ = json.NewDecoder(resp.Body).Decode(&opened)
 	resp.Body.Close()
 	if !opened.boolean("ok") {
-		return "", fmt.Errorf("打开 %s 失败：%s", id, opened.str("error"))
+		return res, fmt.Errorf("打开 %s 失败：%s", id, opened.str("error"))
 	}
 	// 页面（webview）会自己上报 /player/rect；夹具没有 DOM 交互，按页面同一份
 	// CSS 坐标假设（左上原点）直接把视频面摆进主窗口。
@@ -433,20 +480,36 @@ func openAndCheck(client *http.Client, base string, hwnd uintptr, id, work strin
 		time.Sleep(100 * time.Millisecond)
 	}
 	if !st.boolean("ok") || st.float("position") <= 0.2 {
-		return "", fmt.Errorf("%s 没有开始播放：%+v", st.str("name"), st)
+		return res, fmt.Errorf("%s 没有开始播放：%+v", st.str("name"), st)
 	}
 	if msg := st.str("error"); msg != "" {
-		return "", fmt.Errorf("%s 报错：%s", st.str("name"), msg)
+		return res, fmt.Errorf("%s 报错：%s", st.str("name"), msg)
 	}
-	name := strings.TrimSuffix(filepath.Base(st.str("name")), ".svid")
+	res.Name = strings.TrimSuffix(filepath.Base(st.str("name")), ".svid")
+	res.Duration = st.float("duration")
+	res.Seekable = st.boolean("seekable")
+	res.StartPos = st.float("position")
 	child := waitChild(hwnd, "SmVideoSurface", 5*time.Second)
 	if child == 0 {
-		return "", fmt.Errorf("%s：主窗口里找不到视频子窗口", st.str("name"))
+		return res, fmt.Errorf("%s：主窗口里找不到视频子窗口", st.str("name"))
 	}
-	if err := saveCapture(child, filepath.Join(work, "video-"+name+".png"), log); err != nil {
-		return "", err
+	log.printf("%s：视频子窗口 HWND=%#x，准备截图", res.Name, child)
+	res.Screenshot = filepath.Join(work, "video-"+res.Name+".png")
+	// WebView2 首次合成与新子窗口初见时可能还只有黑底，隔 300ms 重试几次。
+	var stats pixelStats
+	for attempt := 1; attempt <= 5; attempt++ {
+		time.Sleep(300 * time.Millisecond)
+		stats, err = saveCapture(child, res.Screenshot, log)
+		if err == nil {
+			break
+		}
+		log.printf("%s：第 %d 次截图仍全黑，稍后重试（%v）", res.Name, attempt, err)
 	}
-	if err := savePrint(hwnd, filepath.Join(work, "window-"+name+".png"), log); err != nil {
+	if err != nil {
+		return res, err
+	}
+	res.Pixels = stats
+	if err := savePrint(hwnd, filepath.Join(work, "window-"+res.Name+".png"), log); err != nil {
 		log.printf("整窗截图失败（不影响视频证据）：%v", err)
 	}
 	log.printf("%s：播放中 position=%.2fs / %.2fs，seekable=%v，子窗口 HWND=%#x",
@@ -457,51 +520,66 @@ func openAndCheck(client *http.Client, base string, hwnd uintptr, id, work strin
 	p1, _ := state(client, base)
 	time.Sleep(300 * time.Millisecond)
 	p2, _ := state(client, base)
-	if p2.float("position")-p1.float("position") > 0.15 {
-		return "", fmt.Errorf("%s 暂停后位置仍在走：%.2f → %.2f", st.str("name"), p1.float("position"), p2.float("position"))
+	res.PauseDrift = p2.float("position") - p1.float("position")
+	if res.PauseDrift > 0.15 {
+		return res, fmt.Errorf("%s 暂停后位置仍在走：%.2f → %.2f", st.str("name"), p1.float("position"), p2.float("position"))
 	}
 	respPlay := mustPost(client, base+"/player/play")
 	respPlay.Body.Close()
 	time.Sleep(350 * time.Millisecond)
 	p3, _ := state(client, base)
+	res.ResumePos = p3.float("position")
 	if p3.float("position") <= p2.float("position")+0.05 {
-		return "", fmt.Errorf("%s 恢复后位置没有推进：%.2f → %.2f", st.str("name"), p2.float("position"), p3.float("position"))
+		return res, fmt.Errorf("%s 恢复后位置没有推进：%.2f → %.2f", st.str("name"), p2.float("position"), p3.float("position"))
 	}
-	log.printf("%s：暂停停在 %.2fs，继续到 %.2fs", st.str("name"), p2.float("position"), p3.float("position"))
+	log.printf("%s：暂停停在 %.2fs（漂移 %.3fs），继续到 %.2fs", st.str("name"), p2.float("position"), res.PauseDrift, p3.float("position"))
 
-	// 只对 avi（有索引、ffmpeg 能真正定位）验证 seek；flv 的 av_seek_frame 会回到
-	// 开头（ffmpeg FLV demuxer 的已知行为，macOS 同样），这里只验证它继续顺序播放。
-	if st.boolean("seekable") && name == "avi.avi" {
+	if st.boolean("seekable") {
 		target := st.float("duration") / 2
 		if target > 12 {
 			target = 12
 		}
+		res.SeekTarget = target
+		beforeSeek, _ := state(client, base)
 		r, err := postJSON(client, fmt.Sprintf("%s/player/seek?t=%.3f", base, target))
 		if err != nil {
-			return "", err
+			return res, err
 		}
 		if !r.boolean("ok") {
-			return "", fmt.Errorf("%s seek 失败：%s", st.str("name"), r.str("error"))
+			return res, fmt.Errorf("%s seek 失败：%s", st.str("name"), r.str("error"))
 		}
 		time.Sleep(500 * time.Millisecond)
 		after, _ := state(client, base)
-		if after.float("position") < target-1 || after.float("position") > target+2 {
-			return "", fmt.Errorf("%s seek 到 %.1fs 后位置 = %.2f", st.str("name"), target, after.float("position"))
+		res.SeekPos = after.float("position")
+		if after.float("position") > target+2 {
+			return res, fmt.Errorf("%s seek 到 %.1fs 后位置 = %.2f", st.str("name"), target, after.float("position"))
 		}
-		log.printf("%s：seek 到 %.1fs → position=%.2fs", st.str("name"), target, after.float("position"))
-	} else if !st.boolean("seekable") {
+		if after.float("position") < target-1 {
+			// 解码器只能从目标之前的关键帧开始（WebM 的 VP9 关键帧可能隔好几秒）。
+			// 若位置仍停在 seek 前的附近，才说明这次 seek 实际没动。
+			if after.float("position") > 1.0 && after.float("position") >= beforeSeek.float("position")-0.3 {
+				return res, fmt.Errorf("%s seek 到 %.1fs 后似乎没有移动（%.2f → %.2f）",
+					st.str("name"), target, beforeSeek.float("position"), after.float("position"))
+			}
+			log.printf("%s：seek 到 %.1fs → position=%.2fs（落在更早的关键帧，容器关键帧间隔所致）",
+				st.str("name"), target, after.float("position"))
+		} else {
+			log.printf("%s：seek 到 %.1fs → position=%.2fs", st.str("name"), target, after.float("position"))
+		}
+	} else {
+		// 无索引：接口必须明确拒绝，页面据此禁用进度条；底层绝不能收到 Seek。
 		r, err := postJSON(client, base+"/player/seek?t=1.5")
 		if err != nil {
-			return "", err
+			return res, err
 		}
 		if r.boolean("ok") || r.boolean("seekable") {
-			return "", fmt.Errorf("%s 无索引却接受了 seek：%v", st.str("name"), r)
+			return res, fmt.Errorf("%s 无索引却接受了 seek：%v", st.str("name"), r)
 		}
 		before, _ := state(client, base)
 		time.Sleep(400 * time.Millisecond)
 		after, _ := state(client, base)
 		if after.float("position") <= before.float("position") {
-			return "", fmt.Errorf("%s 无索引 seek 后没有继续顺序播放", st.str("name"))
+			return res, fmt.Errorf("%s 无索引 seek 后没有继续顺序播放", st.str("name"))
 		}
 		log.printf("%s：无索引 seek 被拒绝（%s），顺序播放继续 %.2f→%.2f",
 			st.str("name"), r.str("error"), before.float("position"), after.float("position"))
@@ -511,7 +589,7 @@ func openAndCheck(client *http.Client, base string, hwnd uintptr, id, work strin
 		resp := mustPost(client, base+"/player/volume?v="+v)
 		resp.Body.Close()
 	}
-	return name, nil
+	return res, nil
 }
 
 func postJSON(client *http.Client, u string) (playerState, error) {
@@ -588,19 +666,21 @@ func waitChild(parent uintptr, class string, timeout time.Duration) uintptr {
 	return 0
 }
 
-func saveCapture(hwnd uintptr, path string, log *logger) error {
+func saveCapture(hwnd uintptr, path string, log *logger) (pixelStats, error) {
 	data, w, h, err := playerwin.CaptureWindow(hwnd)
 	if err != nil {
-		return err
+		return pixelStats{}, err
 	}
-	if variance(data) < 4 {
-		return errors.New("视频子窗口截图几乎全黑")
+	stats := lumaStats(data, w, h)
+	if stats.NonBlackPct < 1 {
+		return stats, errors.New("视频子窗口截图几乎全黑")
 	}
 	if err := writePNG(path, data, w, h); err != nil {
-		return err
+		return stats, err
 	}
-	log.printf("视频截图 %s（%dx%d，%d 字节，像素非空）", path, w, h, len(data))
-	return nil
+	log.printf("视频截图 %s（%dx%d，非黑 %.1f%%，亮度均值 %.1f / 标准差 %.1f）",
+		path, w, h, stats.NonBlackPct, stats.MeanLuma, stats.StdLuma)
+	return stats, nil
 }
 
 func savePrint(hwnd uintptr, path string, log *logger) error {
@@ -632,18 +712,51 @@ func writePNG(path string, bgra []byte, w, h int) error {
 	return png.Encode(f, img)
 }
 
-func variance(data []byte) int {
-	if len(data) < 4 {
-		return 0
+// lumaStats 统计 BGRA 截图的亮度分布，作为「画面不是全黑」的客观证据。
+func lumaStats(bgra []byte, w, h int) pixelStats {
+	st := pixelStats{Width: w, Height: h}
+	n := w * h
+	if n == 0 || len(bgra) < n*4 {
+		return st
 	}
-	first := data[0]
-	diff := 0
-	for i := 0; i < len(data); i += 4096 {
-		if data[i] != first {
-			diff++
+	var sum, sum2 float64
+	nonBlack := 0
+	for i := 0; i < n; i++ {
+		b := float64(bgra[i*4])
+		g := float64(bgra[i*4+1])
+		r := float64(bgra[i*4+2])
+		y := 0.114*b + 0.587*g + 0.299*r
+		sum += y
+		sum2 += y * y
+		if y > 16 {
+			nonBlack++
 		}
 	}
-	return diff
+	mean := sum / float64(n)
+	variance := sum2/float64(n) - mean*mean
+	if variance < 0 {
+		variance = 0
+	}
+	st.MeanLuma = mean
+	st.StdLuma = math.Sqrt(variance)
+	st.NonBlackPct = float64(nonBlack) * 100 / float64(n)
+	return st
+}
+
+type e2eSummary struct {
+	GeneratedAt time.Time     `json:"generated_at"`
+	Exe         string        `json:"exe"`
+	Results     []checkResult `json:"results"`
+}
+
+// writeSummary 把本轮实测数据写成 summary.json，供报告与人工复核引用。
+func writeSummary(work, exe string, results []checkResult) error {
+	s := e2eSummary{GeneratedAt: time.Now(), Exe: exe, Results: results}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(work, "summary.json"), append(b, '\n'), 0o644)
 }
 
 func firstLine(b []byte) string {
